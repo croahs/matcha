@@ -62,12 +62,12 @@ func TestSaveLoadFolderCache_RoundTrip(t *testing.T) {
 func TestSaveAccountFolders_InvalidatesExistingEntry(t *testing.T) {
 	folderCacheTestSetup(t)
 
-	if err := SaveAccountFolders("acct-1", []string{"INBOX", "Sent"}, nil, nil); err != nil {
+	if err := SaveAccountFolders("acct-1", []string{"INBOX", "Sent"}, nil, nil, nil); err != nil {
 		t.Fatalf("first SaveAccountFolders: %v", err)
 	}
 
 	// Overwriting the same accountID must replace the folder list, not append.
-	if err := SaveAccountFolders("acct-1", []string{"INBOX", "Trash"}, nil, nil); err != nil {
+	if err := SaveAccountFolders("acct-1", []string{"INBOX", "Trash"}, nil, nil, nil); err != nil {
 		t.Fatalf("second SaveAccountFolders: %v", err)
 	}
 
@@ -91,10 +91,10 @@ func TestSaveAccountFolders_InvalidatesExistingEntry(t *testing.T) {
 func TestSaveAccountFolders_AddsNewAccount(t *testing.T) {
 	folderCacheTestSetup(t)
 
-	if err := SaveAccountFolders("acct-1", []string{"INBOX"}, nil, nil); err != nil {
+	if err := SaveAccountFolders("acct-1", []string{"INBOX"}, nil, nil, nil); err != nil {
 		t.Fatalf("SaveAccountFolders acct-1: %v", err)
 	}
-	if err := SaveAccountFolders("acct-2", []string{"INBOX", "Spam"}, nil, nil); err != nil {
+	if err := SaveAccountFolders("acct-2", []string{"INBOX", "Spam"}, nil, nil, nil); err != nil {
 		t.Fatalf("SaveAccountFolders acct-2: %v", err)
 	}
 
@@ -150,7 +150,7 @@ func TestSaveAccountFolders_RecoversFromCorruptCache(t *testing.T) {
 	// SaveAccountFolders treats a load error as "start fresh" (see the
 	// `cache = &FolderCache{}` fall-back) so a corrupt file must be
 	// silently replaced with a valid one, not fail the whole save.
-	if err := SaveAccountFolders("acct-1", []string{"INBOX"}, nil, nil); err != nil {
+	if err := SaveAccountFolders("acct-1", []string{"INBOX"}, nil, nil, nil); err != nil {
 		t.Fatalf("SaveAccountFolders should recover from corrupt cache: %v", err)
 	}
 	if folders := cachedFolderNames("acct-1"); !reflect.DeepEqual(folders, []string{"INBOX"}) {
@@ -177,10 +177,10 @@ func TestSaveFolderCache_EmptyAccounts(t *testing.T) {
 func TestSaveAccountFolders_EmptyFolderList(t *testing.T) {
 	folderCacheTestSetup(t)
 
-	if err := SaveAccountFolders("acct-1", nil, nil, nil); err != nil {
+	if err := SaveAccountFolders("acct-1", nil, nil, nil, nil); err != nil {
 		t.Fatalf("SaveAccountFolders nil folders: %v", err)
 	}
-	if err := SaveAccountFolders("acct-2", []string{}, nil, nil); err != nil {
+	if err := SaveAccountFolders("acct-2", []string{}, nil, nil, nil); err != nil {
 		t.Fatalf("SaveAccountFolders empty folders: %v", err)
 	}
 
@@ -206,7 +206,7 @@ func TestSaveAccountFolders_EmptyFolderList(t *testing.T) {
 func TestGetCachedFolders_MissingAccount(t *testing.T) {
 	folderCacheTestSetup(t)
 
-	if err := SaveAccountFolders("acct-1", []string{"INBOX"}, nil, nil); err != nil {
+	if err := SaveAccountFolders("acct-1", []string{"INBOX"}, nil, nil, nil); err != nil {
 		t.Fatalf("SaveAccountFolders: %v", err)
 	}
 	if folders := cachedFolderNames("missing"); folders != nil {
@@ -236,7 +236,7 @@ func cachedUnread(accountID string) map[string]int {
 func TestSaveAccountFolders_KeepsNoSelect(t *testing.T) {
 	folderCacheTestSetup(t)
 
-	if err := SaveAccountFolders("acct-1", []string{"INBOX", "[Gmail]", "[Gmail]/Spam"}, nil, []string{"[Gmail]"}); err != nil {
+	if err := SaveAccountFolders("acct-1", []string{"INBOX", "[Gmail]", "[Gmail]/Spam"}, nil, []string{"[Gmail]"}, nil); err != nil {
 		t.Fatalf("SaveAccountFolders: %v", err)
 	}
 	cached, ok := GetCachedFolders("acct-1")

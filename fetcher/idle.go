@@ -222,7 +222,7 @@ func (a *accountIdle) idleOnce() error {
 	defer c.Close() //nolint:errcheck
 
 	// Select the mailbox in read-only mode
-	selectData, err := c.Select(a.folder, nil).Wait()
+	selectData, err := c.Select(serverMailbox(a.account, a.folder), nil).Wait()
 	if err != nil {
 		return err
 	}

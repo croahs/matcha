@@ -2,6 +2,7 @@ package tui
 
 import (
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -190,14 +191,19 @@ func (m *FolderInbox) GetUnreadCountsCopy() map[string]int {
 func sortFolders(folders []string) []string {
 	sorted := make([]string, len(folders))
 	copy(sorted, folders)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		iUpper := strings.ToUpper(sorted[i])
-		jUpper := strings.ToUpper(sorted[j])
-		if iUpper == keyINBOX {
-			return true
+	// INBOX, then the role folders in their fixed order, then the rest.
+	rank := func(name string) int {
+		if strings.ToUpper(name) == keyINBOX {
+			return 0
 		}
-		if jUpper == keyINBOX {
-			return false
+		if i := slices.Index(fetcher.RoleFolders, name); i >= 0 {
+			return 1 + i
+		}
+		return 1 + len(fetcher.RoleFolders)
+	}
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if ri, rj := rank(sorted[i]), rank(sorted[j]); ri != rj {
+			return ri < rj
 		}
 		return sorted[i] < sorted[j]
 	})

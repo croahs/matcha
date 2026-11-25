@@ -18,8 +18,11 @@ type CachedFolders struct {
 	Folders   []string       `json:"folders"`
 	Unread    map[string]int `json:"unread_counts,omitempty"`
 	// NoSelect lists folders that only group others and cannot be opened.
-	NoSelect  []string  `json:"noselect,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	NoSelect []string `json:"noselect,omitempty"`
+	// Mailboxes maps a shown folder name to its server mailbox where they
+	// differ (e.g. "Sent" -> "[Gmail]/Sent Mail").
+	Mailboxes map[string]string `json:"mailboxes,omitempty"`
+	UpdatedAt time.Time         `json:"updated_at"`
 }
 
 // FolderCache stores cached folders for all accounts.
@@ -116,9 +119,9 @@ func updateFolderCache(fn func(cache *FolderCache) bool) error {
 }
 
 // SaveAccountFolders saves the folder list of a specific account, merging into the existing cache.
-func SaveAccountFolders(accountID string, folders []string, unread map[string]int, noSelect []string) error {
+func SaveAccountFolders(accountID string, folders []string, unread map[string]int, noSelect []string, mailboxes map[string]string) error {
 	return updateFolderCache(func(cache *FolderCache) bool {
-		saveAccountFoldersLocked(cache, accountID, folders, unread, noSelect)
+		saveAccountFoldersLocked(cache, accountID, folders, unread, noSelect, mailboxes)
 		return true
 	})
 }
@@ -146,12 +149,13 @@ func AdjustCachedUnread(accountID, folder string, delta int) error {
 	})
 }
 
-func saveAccountFoldersLocked(cache *FolderCache, accountID string, folders []string, unread map[string]int, noSelect []string) {
+func saveAccountFoldersLocked(cache *FolderCache, accountID string, folders []string, unread map[string]int, noSelect []string, mailboxes map[string]string) {
 	entry := CachedFolders{
 		AccountID: accountID,
 		Folders:   folders,
 		Unread:    unread,
 		NoSelect:  noSelect,
+		Mailboxes: mailboxes,
 		UpdatedAt: time.Now(),
 	}
 	for i, acc := range cache.Accounts {

@@ -1715,16 +1715,20 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		}
 		noSelect := newNoSelectSet()
 		type accountFolders struct {
-			id       string
-			names    []string
-			unread   map[string]int
-			noSelect []string
+			id        string
+			names     []string
+			unread    map[string]int
+			noSelect  []string
+			mailboxes map[string]string
 		}
 		toSave := make([]accountFolders, 0, len(msg.FoldersByAccount))
 		for accID, folders := range msg.FoldersByAccount {
-			af := accountFolders{id: accID, unread: make(map[string]int)}
+			af := accountFolders{id: accID, unread: make(map[string]int), mailboxes: make(map[string]string)}
 			for _, f := range folders {
 				af.names = append(af.names, f.Name)
+				if f.Mailbox != "" && f.Mailbox != f.Name {
+					af.mailboxes[f.Name] = f.Mailbox
+				}
 				if f.Unread > 0 {
 					af.unread[f.Name] = int(f.Unread)
 				}
@@ -1742,7 +1746,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		// concurrent goroutines that overwrite each other.
 		go func() {
 			for _, af := range toSave {
-				if err := config.SaveAccountFolders(af.id, af.names, af.unread, af.noSelect); err != nil {
+				if err := config.SaveAccountFolders(af.id, af.names, af.unread, af.noSelect, af.mailboxes); err != nil {
 					log.Printf("could not save folder cache for %s: %v", af.id, err)
 				}
 			}

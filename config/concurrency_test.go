@@ -75,7 +75,7 @@ func TestConcurrentFolderCacheWritesKeepEverything(t *testing.T) {
 			defer wg.Done()
 			id := fmt.Sprintf("acct-%d", i)
 			for r := 0; r < 10; r++ {
-				if err := SaveAccountFolders(id, []string{"INBOX", "Sent"}, map[string]int{"INBOX": i}, nil); err != nil {
+				if err := SaveAccountFolders(id, []string{"INBOX", "Sent"}, map[string]int{"INBOX": i}, nil, nil); err != nil {
 					t.Errorf("SaveAccountFolders: %v", err)
 				}
 			}
@@ -154,7 +154,7 @@ func TestCorruptFolderCacheHeals(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"accounts":[]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveAccountFolders("a", []string{"INBOX"}, nil, nil); err != nil {
+	if err := SaveAccountFolders("a", []string{"INBOX"}, nil, nil, nil); err != nil {
 		t.Fatalf("SaveAccountFolders on corrupt cache: %v", err)
 	}
 	if folders := cachedFolderNames("a"); len(folders) != 1 {
@@ -292,10 +292,10 @@ func TestConcurrentBodyCacheUse(t *testing.T) {
 
 func TestAdjustCachedUnread(t *testing.T) {
 	isolateHome(t)
-	if err := SaveAccountFolders("a", []string{"INBOX"}, map[string]int{"INBOX": 2}, nil); err != nil {
+	if err := SaveAccountFolders("a", []string{"INBOX"}, map[string]int{"INBOX": 2}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveAccountFolders("b", []string{"INBOX", "Work"}, map[string]int{"INBOX": 5}, nil); err != nil {
+	if err := SaveAccountFolders("b", []string{"INBOX", "Work"}, map[string]int{"INBOX": 5}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := AdjustCachedUnread("a", "INBOX", -3); err != nil {

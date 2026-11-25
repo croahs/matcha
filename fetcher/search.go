@@ -12,6 +12,7 @@ import (
 
 // SearchMailbox searches a mailbox server-side and fetches matching envelopes.
 func SearchMailbox(account *config.Account, folder string, query backend.SearchQuery) ([]Email, error) {
+	folder = serverMailbox(account, folder)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
 		if err != nil {

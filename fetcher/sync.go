@@ -72,6 +72,7 @@ func SyncFolderEmails(account *config.Account, folder string) ([]Email, error) {
 }
 
 func syncIMAPFolder(account *config.Account, mailbox string, known []Email, prev config.FolderSyncState, hasPrev bool) ([]Email, config.FolderSyncState, error) {
+	mailbox = serverMailbox(account, mailbox)
 	c, err := connect(account)
 	if err != nil {
 		return nil, config.FolderSyncState{}, err

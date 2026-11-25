@@ -122,7 +122,10 @@ var headerMessageIDRE = regexp.MustCompile(`<[^>]+>`)
 
 // Folder represents an IMAP mailbox/folder.
 type Folder struct {
+	// Name is the name the folder is shown under (see displayFolders);
+	// Mailbox is its name on the server.
 	Name       string
+	Mailbox    string
 	Delimiter  string
 	Unread     uint32
 	Attributes []string
@@ -777,6 +780,7 @@ func messageMatchesAccount(msg *imapclient.FetchMessageBuffer, toAddrList []stri
 }
 
 func FetchMailboxEmails(account *config.Account, mailbox string, limit, offset uint32) ([]Email, error) {
+	mailbox = serverMailbox(account, mailbox)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
 		if err != nil {
@@ -802,6 +806,7 @@ func FetchMailboxEmails(account *config.Account, mailbox string, limit, offset u
 // (MIME, S/MIME, PGP decoders) is converted into an error instead of
 // crashing the caller (a Bubble Tea command or a daemon handler).
 func FetchEmailBodyFromMailbox(account *config.Account, mailbox string, uid uint32) (body, mimeType string, atts []Attachment, err error) {
+	mailbox = serverMailbox(account, mailbox)
 	defer func() {
 		if r := recover(); r != nil {
 			body, mimeType, atts = "", "", nil
@@ -1424,6 +1429,7 @@ func fetchEmailBodyFromMailbox(account *config.Account, mailbox string, uid uint
 }
 
 func FetchAttachmentFromMailbox(account *config.Account, mailbox string, uid uint32, partID string, encoding string) ([]byte, error) {
+	mailbox = serverMailbox(account, mailbox)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
 		if err != nil {
@@ -1500,6 +1506,7 @@ func moveEmail(account *config.Account, uid uint32, sourceMailbox, destMailbox s
 }
 
 func MarkEmailAsReadInMailbox(account *config.Account, mailbox string, uid uint32) error {
+	mailbox = serverMailbox(account, mailbox)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
 		if err != nil {
@@ -1528,6 +1535,7 @@ func MarkEmailAsReadInMailbox(account *config.Account, mailbox string, uid uint3
 }
 
 func MarkEmailAsUnreadInMailbox(account *config.Account, mailbox string, uid uint32) error {
+	mailbox = serverMailbox(account, mailbox)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
 		if err != nil {
@@ -1556,6 +1564,7 @@ func MarkEmailAsUnreadInMailbox(account *config.Account, mailbox string, uid uin
 }
 
 func DeleteEmailFromMailbox(account *config.Account, mailbox string, uid uint32) error {
+	mailbox = serverMailbox(account, mailbox)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
 		if err != nil {
@@ -1588,6 +1597,7 @@ func DeleteEmailFromMailbox(account *config.Account, mailbox string, uid uint32)
 }
 
 func ArchiveEmailFromMailbox(account *config.Account, mailbox string, uid uint32) error {
+	mailbox = serverMailbox(account, mailbox)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
 		if err != nil {
@@ -1629,6 +1639,7 @@ func ArchiveEmailFromMailbox(account *config.Account, mailbox string, uid uint32
 
 // DeleteEmailsFromMailbox deletes multiple emails from a mailbox (batch operation)
 func DeleteEmailsFromMailbox(account *config.Account, mailbox string, uids []uint32) error {
+	mailbox = serverMailbox(account, mailbox)
 	if len(uids) == 0 {
 		return nil
 	}
@@ -1666,6 +1677,7 @@ func DeleteEmailsFromMailbox(account *config.Account, mailbox string, uids []uin
 
 // ArchiveEmailsFromMailbox archives multiple emails from a mailbox (batch operation)
 func ArchiveEmailsFromMailbox(account *config.Account, mailbox string, uids []uint32) error {
+	mailbox = serverMailbox(account, mailbox)
 	if len(uids) == 0 {
 		return nil
 	}
@@ -1707,6 +1719,8 @@ func ArchiveEmailsFromMailbox(account *config.Account, mailbox string, uids []ui
 
 // MoveEmailsToFolder moves multiple emails to a different folder (batch operation)
 func MoveEmailsToFolder(account *config.Account, uids []uint32, sourceFolder, destFolder string) error {
+	sourceFolder = serverMailbox(account, sourceFolder)
+	destFolder = serverMailbox(account, destFolder)
 	if len(uids) == 0 {
 		return nil
 	}
@@ -2167,6 +2181,8 @@ func FetchFolders(account *config.Account) ([]Folder, error) {
 	if hasListStatus {
 		listOpts.ReturnStatus = &imap.StatusOptions{NumUnseen: true}
 	}
+	// Gmail only marks its Sent, Drafts, Trash... mailboxes when asked.
+	listOpts.ReturnSpecialUse = c.Caps().Has(imap.CapSpecialUse)
 
 	listCmd := c.List("", "*", listOpts)
 	defer listCmd.Close() //nolint:errcheck
@@ -2202,6 +2218,7 @@ func FetchFolders(account *config.Account) ([]Folder, error) {
 	if err := listCmd.Close(); err != nil {
 		return nil, err
 	}
+	folders = displayFolders(account, folders)
 
 	// Without LIST-STATUS the LIST reply carries no unseen counts, so issue a
 	// STATUS per mailbox to populate them. Skip \Noselect folders, which can't
@@ -2211,7 +2228,7 @@ func FetchFolders(account *config.Account) ([]Folder, error) {
 			if !folders[i].Selectable() {
 				continue
 			}
-			status, err := c.Status(folders[i].Name, &imap.StatusOptions{NumUnseen: true}).Wait()
+			status, err := c.Status(folders[i].Mailbox, &imap.StatusOptions{NumUnseen: true}).Wait()
 			if err != nil {
 				// A single failing mailbox shouldn't abort the whole listing;
 				// leave its unread count at zero.
@@ -2252,6 +2269,7 @@ func FetchFolderAttachment(account *config.Account, folder string, uid uint32, p
 // them in a browser. It supports both backend-provider accounts (maildir, JMAP)
 // and direct IMAP connections.
 func FetchRawMessageFromMailbox(account *config.Account, mailbox string, uid uint32) ([]byte, error) {
+	mailbox = serverMailbox(account, mailbox)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
 		if err != nil {
