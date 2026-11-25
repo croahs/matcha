@@ -58,6 +58,7 @@ func TestDisplayFoldersOutlook(t *testing.T) {
 	want := map[string]string{
 		"Archive": "Archive", "Trash": "Deleted Items", "INBOX": "INBOX",
 		"Junk": "Junk Email", "Sent": "Sent Items", "Projects": "Projects",
+		"Starred": "INBOX",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)

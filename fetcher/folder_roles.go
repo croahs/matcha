@@ -1,6 +1,8 @@
 package fetcher
 
 import (
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/emersion/go-imap/v2"
@@ -16,10 +18,11 @@ const (
 	FolderArchive = "Archive"
 	FolderJunk    = "Junk"
 	FolderTrash   = "Trash"
+	FolderStarred = "Starred"
 )
 
 // RoleFolders lists the role folders in the order they are shown.
-var RoleFolders = []string{FolderDrafts, FolderSent, FolderArchive, FolderJunk, FolderTrash}
+var RoleFolders = []string{FolderStarred, FolderDrafts, FolderSent, FolderArchive, FolderJunk, FolderTrash}
 
 var roleAttrs = map[string]string{
 	string(imap.MailboxAttrDrafts):  FolderDrafts,
@@ -121,7 +124,45 @@ func displayFolders(account *config.Account, folders []Folder) []Folder {
 		}
 		out = append(out, f)
 	}
+	// Without a starred mailbox (Outlook), Starred is the Inbox's flagged
+	// mail: same mailbox and UIDs, listed through a FLAGGED search.
+	if !slices.ContainsFunc(out, func(f Folder) bool { return f.Name == FolderStarred }) &&
+		slices.ContainsFunc(out, func(f Folder) bool { return f.Name == "INBOX" }) {
+		out = append(out, Folder{Name: FolderStarred, Mailbox: "INBOX"})
+	}
 	return out
+}
+
+// flaggedView reports whether the shown folder lists only flagged mail of
+// its mailbox (see displayFolders).
+func flaggedView(account *config.Account, name string) bool {
+	return name == FolderStarred && strings.EqualFold(serverMailbox(account, name), "INBOX")
+}
+
+// fetchFlaggedEmails lists the flagged mail of a mailbox, newest first.
+func fetchFlaggedEmails(account *config.Account, mailbox string, limit uint32) ([]Email, error) {
+	c, err := connect(account)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close() //nolint:errcheck
+	if _, err := c.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return nil, err
+	}
+	res, err := c.UIDSearch(&imap.SearchCriteria{Flag: []imap.Flag{imap.FlagFlagged}}, nil).Wait()
+	if err != nil {
+		return nil, err
+	}
+	var uids []uint32
+	for _, uid := range res.AllUIDs() {
+		uids = append(uids, uint32(uid))
+	}
+	emails, _, err := fetchEmailsByUID(c, account, mailbox, uids)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(emails, func(i, j int) bool { return emails[i].UID > emails[j].UID })
+	return trimEmailsToLimit(emails, limit), nil
 }
 
 func hiddenFolder(account *config.Account, f Folder) bool {

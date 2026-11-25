@@ -32,7 +32,7 @@ var syncNow = time.Now
 //
 // The result is also written to the folder's email cache and sync state.
 func SyncFolderEmails(account *config.Account, folder string) ([]Email, error) {
-	if hasBackendProvider(account) {
+	if hasBackendProvider(account) || flaggedView(account, folder) {
 		emails, err := FetchFolderEmails(account, folder, 0, 0)
 		if err != nil {
 			return nil, err

@@ -780,6 +780,12 @@ func messageMatchesAccount(msg *imapclient.FetchMessageBuffer, toAddrList []stri
 }
 
 func FetchMailboxEmails(account *config.Account, mailbox string, limit, offset uint32) ([]Email, error) {
+	if flaggedView(account, mailbox) {
+		if offset > 0 {
+			return nil, nil // one search lists every flagged email
+		}
+		return fetchFlaggedEmails(account, serverMailbox(account, mailbox), limit)
+	}
 	mailbox = serverMailbox(account, mailbox)
 	if hasBackendProvider(account) {
 		p, err := newBackendProvider(account)
