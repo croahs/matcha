@@ -118,6 +118,10 @@ type Model struct {
 	width         int
 	height        int
 
+	// composerOrigin is the view a reply or forward was opened from, so
+	// discarding that composer returns there instead of the start screen.
+	composerOrigin composerOrigin
+
 	idleWatcher idleWatching
 	idleUpdates chan fetcher.IdleUpdate
 
@@ -1208,6 +1212,12 @@ func (m *Model) setChoiceMenu() tea.Cmd {
 	return m.current.Init()
 }
 
+// composerOrigin pairs a composer with the view it was opened from.
+type composerOrigin struct {
+	composer *tui.Composer
+	view     tea.Model
+}
+
 func (m *Model) restoreView() {
 	if m.previousModel != nil {
 		m.current = m.previousModel
@@ -1581,6 +1591,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 				// Stay in the composer so the text is not lost.
 				return m, m.showErrorCmd(fmt.Sprintf("Could not save draft: %v", err))
 			}
+		}
+		origin := m.composerOrigin
+		m.composerOrigin = composerOrigin{}
+		if origin.view != nil && msg.ComposerState != nil && origin.composer == msg.ComposerState {
+			m.current = origin.view
+			m.updateCurrentWindowSize()
+			m.syncPluginKeyBindings()
+			return m, m.current.Init()
 		}
 		return m, m.setChoiceMenu()
 
@@ -2613,6 +2631,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		references := append(msg.Email.References, msg.Email.MessageID) //nolint:gocritic
 		composer.SetReplyContext(inReplyTo, references)
 		m.applySpellcheckOptions(composer)
+		m.composerOrigin = composerOrigin{composer: composer, view: m.current}
 		if m.config != nil && m.config.ShowOriginalOnReply {
 			sz := m.currentWindowSize()
 			replySplit := tui.NewReplySplitView(
@@ -2738,6 +2757,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		composer.SetReplyContext(inReplyTo, references)
 
 		m.applySpellcheckOptions(composer)
+		m.composerOrigin = composerOrigin{composer: composer, view: m.current}
 		if m.config != nil && m.config.ShowOriginalOnReply {
 			sz := m.currentWindowSize()
 			replySplit := tui.NewReplySplitView(
@@ -2786,6 +2806,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 			composer.SetShowCcBcc(m.config.ShowCcBccByDefault)
 		}
 		m.applySpellcheckOptions(composer)
+		m.composerOrigin = composerOrigin{composer: composer, view: m.current}
 		m.current = composer
 		m.updateCurrentWindowSize()
 		m.syncPluginKeyBindings()

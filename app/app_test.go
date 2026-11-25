@@ -907,3 +907,23 @@ func TestFocusIsReportedOnlyInsideTmux(t *testing.T) {
 		t.Fatal("focus reporting is off inside tmux")
 	}
 }
+
+func TestDiscardingReplyReturnsToEmail(t *testing.T) {
+	useFreshHome(t)
+	m := newTestModel(t)
+	m.config = &config.Config{Accounts: []config.Account{{ID: "a1", Email: "me@example.com"}}}
+	email := fetcher.Email{AccountID: "a1", From: "you@example.com", Subject: "Hi", MessageID: "<1@example.com>"}
+	view := tui.NewEmailView(email, 0, m.width, m.height, tui.MailboxInbox, true)
+	m.current = view
+
+	m.Update(tui.ReplyToEmailMsg{Email: email})
+	composer := getCurrentComposer(m.current)
+	if composer == nil {
+		t.Fatalf("expected a composer after reply, got %T", m.current)
+	}
+
+	m.Update(tui.DiscardDraftMsg{ComposerState: composer})
+	if m.current != tea.Model(view) {
+		t.Fatalf("discarding the reply should return to the email, got %T", m.current)
+	}
+}
