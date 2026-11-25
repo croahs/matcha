@@ -25,6 +25,7 @@ func TestDisplayFoldersGmail(t *testing.T) {
 		{Name: "[Gmail]/Sent Mail", Attributes: []string{`\Sent`}},
 		{Name: "[Gmail]/Spam", Attributes: []string{`\Junk`}},
 		{Name: "[Gmail]/Starred", Attributes: []string{`\Flagged`}},
+		{Name: "[Gmail]/Important", Attributes: []string{`\Important`}},
 	}))
 	want := map[string]string{
 		"INBOX": "INBOX", "Archive": "[Gmail]/All Mail", "Trash": "[Gmail]/Bin",

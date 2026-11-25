@@ -125,6 +125,10 @@ func displayFolders(account *config.Account, folders []Folder) []Folder {
 }
 
 func hiddenFolder(account *config.Account, f Folder) bool {
+	if account.ServiceProvider == config.ProviderGmail {
+		// Gmail's guess at what matters, not a folder anyone files into.
+		return hasAttr(f, imap.MailboxAttrImportant) || f.Name == gmailPrefix+"Important"
+	}
 	if account.ServiceProvider != "outlook" {
 		return false
 	}
