@@ -547,7 +547,7 @@ func (m *EmailView) handleEmailBodyKey(msg tea.KeyPressMsg) (bool, func() (tea.M
 			}
 		}
 	case kb.Email.RsvpAccept, kb.Email.RsvpDecline, kb.Email.RsvpTentative:
-		if m.hasCalendarInvite && m.calendarEvent != nil {
+		if m.hasCalendarInvite && canRSVP(m.calendarEvent) {
 			response := rsvpResponseFromKey(msg.String(), kb)
 			accountID := m.accountID
 			originalICS := m.originalICSData
@@ -991,6 +991,16 @@ func (m *EmailView) renderAttachmentView(compact bool) string {
 	return attachmentBoxStyle.Render(strings.Join(lines, "\n"))
 }
 
+// canRSVP reports whether the event is an invitation that takes a reply.
+// Replies, cancellations and counter-proposals (Outlook's "New Time
+// Proposed") carry no organizer to answer and must not be answered.
+func canRSVP(event *calendar.Event) bool {
+	if event == nil || event.Organizer == "" {
+		return false
+	}
+	return event.Method == "" || strings.EqualFold(event.Method, "REQUEST")
+}
+
 // renderCalendar renders the meeting invite card, or "" without an invite.
 func (m *EmailView) renderCalendar() string {
 	if !m.hasCalendarInvite || m.calendarEvent == nil {
@@ -1098,9 +1108,11 @@ func renderCalendarInvite(event *calendar.Event, width int) string {
 		fmt.Fprintf(&b, "\n%s\n", desc)
 	}
 
-	b.WriteString("\n")
-	b.WriteString(lipgloss.NewStyle().Italic(true).Render(fmt.Sprintf("Press %s:Accept  %s:Decline  %s:Tentative",
-		kbKey(kb.Email.RsvpAccept, "1"), kbKey(kb.Email.RsvpDecline, "2"), kbKey(kb.Email.RsvpTentative, "3"))))
+	if canRSVP(event) {
+		b.WriteString("\n")
+		b.WriteString(lipgloss.NewStyle().Italic(true).Render(fmt.Sprintf("Press %s:Accept  %s:Decline  %s:Tentative",
+			kbKey(kb.Email.RsvpAccept, "1"), kbKey(kb.Email.RsvpDecline, "2"), kbKey(kb.Email.RsvpTentative, "3"))))
+	}
 
 	return style.Render(b.String())
 }
