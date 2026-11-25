@@ -610,14 +610,33 @@ type headerFilter struct {
 }
 
 func newHeaderFilter(c *imapclient.Client, account *config.Account, mailbox string) *headerFilter {
-	sentMailbox, err := getMailboxByAttr(c, imap.MailboxAttrSent)
-	if err != nil {
-		sentMailbox = getSentMailbox(account)
+	// Sent holds mail the account wrote: match it on the sender. Drafts are
+	// the account's own unsent mail, whatever identity they use: keep them all.
+	isSent, isDrafts, sentFound := false, false, false
+	listCmd := c.List("", "*", nil)
+	for data := listCmd.Next(); data != nil; data = listCmd.Next() {
+		for _, a := range data.Attrs {
+			switch a {
+			case imap.MailboxAttrSent:
+				sentFound = true
+				isSent = isSent || data.Mailbox == mailbox
+			case imap.MailboxAttrDrafts:
+				isDrafts = isDrafts || data.Mailbox == mailbox
+			}
+		}
+	}
+	if err := listCmd.Close(); err != nil || !sentFound {
+		isSent = mailbox == getSentMailbox(account)
+	}
+	if isDrafts {
+		acc := *account
+		acc.CatchAll = true
+		account = &acc
 	}
 	return &headerFilter{
 		account:       account,
 		fetchEmail:    determineFetchEmail(account),
-		isSentMailbox: mailbox == sentMailbox,
+		isSentMailbox: isSent,
 		section:       buildDeliveryHeaderSection(),
 	}
 }
