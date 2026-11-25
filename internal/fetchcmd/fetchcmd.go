@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"sync"
 
 	tea "charm.land/bubbletea/v2"
@@ -268,7 +269,13 @@ func fetchFolderCmd(cfg *config.Config, folderName string, limit uint32, partial
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 
+		// The folder list is merged across accounts: skip accounts known not
+		// to have this folder instead of reporting their NONEXISTENT error.
+		folderCache, _ := config.LoadFolderCache()
 		for _, account := range accounts {
+			if lacksFolder(folderCache, account.ID, folderName) {
+				continue
+			}
 			wg.Add(1)
 			go func(acc config.Account) {
 				defer wg.Done()
@@ -308,6 +315,20 @@ func fetchFolderCmd(cfg *config.Config, folderName string, limit uint32, partial
 			Partial:    partial,
 		}
 	}
+}
+
+// lacksFolder reports whether the cached folder list of an account is known
+// and does not contain folder. An account without a cached list is tried.
+func lacksFolder(cache *config.FolderCache, accountID, folder string) bool {
+	if cache == nil || strings.EqualFold(folder, "INBOX") {
+		return false
+	}
+	for _, acc := range cache.Accounts {
+		if acc.AccountID == accountID {
+			return !slices.Contains(acc.Folders, folder)
+		}
+	}
+	return false
 }
 
 // FetchFolderEmailsPaginatedCmd fetches the next page of folder emails for a single account.

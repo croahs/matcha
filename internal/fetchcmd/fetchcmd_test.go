@@ -159,3 +159,28 @@ func stubFolderSync(t *testing.T) {
 		return fetchFolderEmails(acc, folder, InitialEmailLimit, 0)
 	}
 }
+
+// A folder from one account's list must not be fetched from an account whose
+// cached list lacks it (e.g. Outlook's "Sent Items" on Gmail).
+func TestLacksFolder(t *testing.T) {
+	cache := &config.FolderCache{Accounts: []config.CachedFolders{
+		{AccountID: "gmail", Folders: []string{"INBOX", "[Gmail]/Sent Mail"}},
+	}}
+	cases := []struct {
+		acc, folder string
+		want        bool
+	}{
+		{"gmail", "Sent Items", true},
+		{"gmail", "[Gmail]/Sent Mail", false},
+		{"gmail", "INBOX", false},
+		{"unknown", "Sent Items", false},
+	}
+	for _, c := range cases {
+		if got := lacksFolder(cache, c.acc, c.folder); got != c.want {
+			t.Errorf("lacksFolder(%q, %q) = %v, want %v", c.acc, c.folder, got, c.want)
+		}
+	}
+	if lacksFolder(nil, "gmail", "Sent Items") {
+		t.Error("nil cache must not skip accounts")
+	}
+}
