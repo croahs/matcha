@@ -34,11 +34,16 @@ func OAuthScriptPath() (string, error) {
 	scriptDir := filepath.Join(dir, "oauth")
 	scriptPath := filepath.Join(scriptDir, "oauth.py")
 
-	// Always overwrite with the embedded version to stay in sync with the binary
+	// Keep the script in sync with the binary. Token fetches run concurrently
+	// and execute this file, so only replace it when it differs, and
+	// atomically: a truncate-and-write lets python3 run a half-written script.
+	if current, err := os.ReadFile(scriptPath); err == nil && bytes.Equal(current, embeddedOAuthScript) {
+		return scriptPath, nil
+	}
 	if err := os.MkdirAll(scriptDir, 0700); err != nil {
 		return "", fmt.Errorf("could not create oauth directory: %w", err)
 	}
-	if err := os.WriteFile(scriptPath, embeddedOAuthScript, 0700); err != nil {
+	if err := writeFileAtomic(scriptPath, embeddedOAuthScript, 0700); err != nil {
 		return "", fmt.Errorf("could not extract oauth script: %w", err)
 	}
 
