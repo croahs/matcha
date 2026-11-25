@@ -103,6 +103,10 @@ const staleWatch = "\x00stale"
 
 const maxBodyFetchRetries = 3
 
+// noTextBody stands in for the body of mail that has no text content, so the
+// email still opens instead of failing.
+const noTextBody = "(This email has no text content.)"
+
 // Model is the main Bubble Tea application model that orchestrates the TUI.
 type Model struct {
 	current       tea.Model
@@ -1975,18 +1979,19 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		// If body is empty or whitespace-only, retry the fetch (up to max retries)
 		if strings.TrimSpace(msg.Body) == "" {
 			if m.pendingBodyFetchUID == msg.UID && m.pendingBodyFetchCount >= maxBodyFetchRetries {
-				log.Printf("preview body still empty after %d retries for UID %d, showing error", maxBodyFetchRetries, msg.UID)
-				m.pendingBodyFetchUID = 0
-				m.pendingBodyFetchCount = 0
-				return m, m.showErrorCmd("Email body could not be loaded after multiple attempts")
+				// Some mail really has no text, e.g. an Outlook "New Time
+				// Proposed" reply that is only a text/calendar part.
+				log.Printf("preview body still empty after %d retries for UID %d, showing it as empty", maxBodyFetchRetries, msg.UID)
+				msg.Body, msg.BodyMIMEType = noTextBody, "text/plain"
+			} else {
+				m.pendingBodyFetchUID = msg.UID
+				m.pendingBodyFetchCount++
+				log.Printf("preview body empty for UID %d, retrying fetch (%d/%d)", msg.UID, m.pendingBodyFetchCount, maxBodyFetchRetries)
+				return m, tea.Batch(
+					m.current.Init(),
+					fetchcmd.FetchPreviewBodyCmd(m.config, msg.UID, msg.AccountID, previewFolder),
+				)
 			}
-			m.pendingBodyFetchUID = msg.UID
-			m.pendingBodyFetchCount++
-			log.Printf("preview body empty for UID %d, retrying fetch (%d/%d)", msg.UID, m.pendingBodyFetchCount, maxBodyFetchRetries)
-			return m, tea.Batch(
-				m.current.Init(),
-				fetchcmd.FetchPreviewBodyCmd(m.config, msg.UID, msg.AccountID, previewFolder),
-			)
 		}
 		// Reset retry counter on successful fetch
 		m.pendingBodyFetchUID = 0
@@ -2502,21 +2507,17 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		// If body is empty or whitespace-only, retry the fetch instead of showing incomplete content
 		if strings.TrimSpace(msg.Body) == "" {
 			if m.pendingBodyFetchUID == msg.UID && m.pendingBodyFetchCount >= maxBodyFetchRetries {
-				log.Printf("email body still empty after %d retries for UID %d, showing error", maxBodyFetchRetries, msg.UID)
-				m.pendingBodyFetchUID = 0
-				m.pendingBodyFetchCount = 0
-				if m.folderInbox != nil {
-					m.current = m.folderInbox
-				}
-				return m, m.showErrorCmd("Email body could not be loaded after multiple attempts")
+				log.Printf("email body still empty after %d retries for UID %d, showing it as empty", maxBodyFetchRetries, msg.UID)
+				msg.Body, msg.BodyMIMEType = noTextBody, "text/plain"
+			} else {
+				m.pendingBodyFetchUID = msg.UID
+				m.pendingBodyFetchCount++
+				log.Printf("email body empty for UID %d, retrying fetch (%d/%d)", msg.UID, m.pendingBodyFetchCount, maxBodyFetchRetries)
+				m.current = tui.NewStatus("Fetching email content...")
+				return m, tea.Batch(
+					append(m.pluginFlagCmds(), m.current.Init(), fetchcmd.FetchFolderEmailBodyCmd(m.config, msg.UID, msg.AccountID, bodyFolder, msg.Mailbox), m.pluginNotifyCmd())...,
+				)
 			}
-			m.pendingBodyFetchUID = msg.UID
-			m.pendingBodyFetchCount++
-			log.Printf("email body empty for UID %d, retrying fetch (%d/%d)", msg.UID, m.pendingBodyFetchCount, maxBodyFetchRetries)
-			m.current = tui.NewStatus("Fetching email content...")
-			return m, tea.Batch(
-				append(m.pluginFlagCmds(), m.current.Init(), fetchcmd.FetchFolderEmailBodyCmd(m.config, msg.UID, msg.AccountID, bodyFolder, msg.Mailbox), m.pluginNotifyCmd())...,
-			)
 		}
 		// Reset retry counter on successful fetch
 		m.pendingBodyFetchUID = 0
