@@ -340,7 +340,7 @@ func RunSendCLI(args []string, exitFn func(int)) {
 	}
 
 	if *withSignature {
-		if sig, err := config.LoadSignature(); err == nil && sig != "" {
+		if sig, err := config.LoadSignatureForAccount(account); err == nil && sig != "" {
 			emailBody = emailBody + "\n\n" + sig
 		}
 	}
