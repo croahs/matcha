@@ -191,8 +191,11 @@ func hasAttr(f Folder, attr imap.MailboxAttr) bool {
 
 // serverMailbox turns a shown folder name into the account's server mailbox.
 // Names that are not shown names (already server names) pass through.
+// Graph accounts show their role folders under the role names and resolve
+// them themselves; a folder cache from the account's IMAP days would map
+// Starred to the whole INBOX.
 func serverMailbox(account *config.Account, name string) string {
-	if account == nil {
+	if account == nil || account.Protocol == "graph" {
 		return name
 	}
 	if cached, ok := config.GetCachedFolders(account.ID); ok {

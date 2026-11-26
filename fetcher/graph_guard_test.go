@@ -94,6 +94,7 @@ func legacyEntryPoints(acct *config.Account) map[string]func() error {
 
 func TestGraphLegacyWrappersNeverDialIMAP(t *testing.T) {
 	acct, dials := graphTrapAccount(t)
+	startFakeGraph(t)
 	for name, call := range legacyEntryPoints(acct) {
 		if err := call(); errors.Is(err, ErrIMAPDisabled) {
 			t.Errorf("%s reached the IMAP dial", name)
