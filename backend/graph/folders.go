@@ -195,6 +195,11 @@ func (p *Provider) FetchFolders(ctx context.Context) ([]backend.Folder, error) {
 	return out, nil
 }
 
+// folderPath is the URL of a folder reference from resolveFolder.
+func folderPath(target string) string {
+	return "/me/mailFolders/" + url.PathEscape(target)
+}
+
 func joinPath(parent, name string) string {
 	if parent == "" {
 		return name
@@ -202,8 +207,8 @@ func joinPath(parent, name string) string {
 	return parent + "/" + name
 }
 
-// resolveFolder turns a folder argument into the folder segment of a Graph
-// URL (a well-known name or a folder ID) and whether it is the Starred view.
+// resolveFolder turns a folder argument into a Graph folder reference (a
+// well-known name or a folder ID) and whether it is the Starred view.
 // It takes shown names (from the fetcher and the daemon alike), server
 // display-name paths (old IMAP-era folder caches) and folder IDs.
 func (p *Provider) resolveFolder(ctx context.Context, folder string) (string, bool, error) {
@@ -216,14 +221,14 @@ func (p *Provider) resolveFolder(ctx context.Context, folder string) (string, bo
 		}
 	}
 	if id := matchFolder(p.cachedFolders(), folder); id != "" {
-		return url.PathEscape(id), false, nil
+		return id, false, nil
 	}
 	// Not listed yet, or the list is stale: list the folders once more.
 	if _, err := p.FetchFolders(ctx); err != nil {
 		return "", false, err
 	}
 	if id := matchFolder(p.cachedFolders(), folder); id != "" {
-		return url.PathEscape(id), false, nil
+		return id, false, nil
 	}
 	return "", false, fmt.Errorf("graph: no folder %q", folder)
 }

@@ -53,7 +53,7 @@ const maxTop = 999
 // as the IMAP path does, so Reply-All finds them. In-Reply-To and
 // References come from their MAPI properties, which Graph has no field for.
 var messageSelect = query(
-	"$select", "id,subject,from,toRecipients,ccRecipients,replyTo,receivedDateTime,isRead,internetMessageId",
+	"$select", "id,subject,from,toRecipients,ccRecipients,replyTo,receivedDateTime,isRead,internetMessageId,flag",
 	"$expand", "singleValueExtendedProperties($filter=id eq '"+propInReplyTo+"' or id eq '"+propReferences+"')",
 )
 
@@ -79,13 +79,20 @@ type message struct {
 	ReceivedDateTime *time.Time  `json:"receivedDateTime"`
 	IsRead           *bool       `json:"isRead"`
 	InternetMsgID    string      `json:"internetMessageId"`
-	ExtendedProps    []struct {
+	Flag             *struct {
+		FlagStatus string `json:"flagStatus"`
+	} `json:"flag"`
+	ExtendedProps []struct {
 		ID    string `json:"id"`
 		Value string `json:"value"`
 	} `json:"singleValueExtendedProperties"`
 	Removed *struct {
 		Reason string `json:"reason"`
 	} `json:"@removed"`
+}
+
+func (m message) flagged() bool {
+	return m.Flag != nil && m.Flag.FlagStatus == "flagged"
 }
 
 var messageIDRE = regexp.MustCompile(`<[^>]+>`)
@@ -234,7 +241,7 @@ func (p *Provider) FetchEmails(ctx context.Context, folder string, limit, offset
 	if offset > 0 {
 		q += "&" + query("$skip", fmt.Sprint(offset))
 	}
-	msgs, err := p.collect(ctx, "/me/mailFolders/"+target+"/messages?"+q+"&"+messageSelect, limit, nil)
+	msgs, err := p.collect(ctx, folderPath(target)+"/messages?"+q+"&"+messageSelect, limit, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +263,7 @@ func (p *Provider) messageID(ctx context.Context, folder string, uid uint32) (st
 		q = query("$select", "id", "$top", fmt.Sprint(maxTop), "$filter", flaggedFilter)
 	}
 	found := false
-	_, err = p.api.EachPage(ctx, "/me/mailFolders/"+target+"/messages?"+q, func(pg graphapi.Page) (bool, error) {
+	_, err = p.api.EachPage(ctx, folderPath(target)+"/messages?"+q, func(pg graphapi.Page) (bool, error) {
 		var v []struct {
 			ID string `json:"id"`
 		}

@@ -2,33 +2,152 @@ package graph
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
 
 	"github.com/floatpane/matcha/backend"
+	"github.com/floatpane/matcha/internal/graphapi"
+	"github.com/floatpane/matcha/sender"
 )
 
-func (p *Provider) MarkAsRead(context.Context, string, uint32) error { return backend.ErrNotSupported }
-func (p *Provider) MarkAsUnread(context.Context, string, uint32) error {
-	return backend.ErrNotSupported
+var errNoArchive = errors.New("graph: this mailbox has no Archive folder")
+
+func (p *Provider) setRead(ctx context.Context, folder string, uid uint32, read bool) error {
+	id, err := p.messageID(ctx, folder, uid)
+	if err != nil {
+		return err
+	}
+	return p.api.JSON(ctx, http.MethodPatch, messagePath(id), map[string]bool{"isRead": read}, nil)
 }
-func (p *Provider) DeleteEmail(context.Context, string, uint32) error { return backend.ErrNotSupported }
-func (p *Provider) ArchiveEmail(context.Context, string, uint32) error {
-	return backend.ErrNotSupported
+
+// MarkAsRead marks a message read.
+func (p *Provider) MarkAsRead(ctx context.Context, folder string, uid uint32) error {
+	return p.setRead(ctx, folder, uid, true)
 }
-func (p *Provider) MoveEmail(context.Context, uint32, string, string) error {
-	return backend.ErrNotSupported
+
+// MarkAsUnread marks a message unread.
+func (p *Provider) MarkAsUnread(ctx context.Context, folder string, uid uint32) error {
+	return p.setRead(ctx, folder, uid, false)
 }
-func (p *Provider) DeleteEmails(context.Context, string, []uint32) error {
-	return backend.ErrNotSupported
+
+// DeleteEmail deletes a message. Like the IMAP expunge it replaces, it goes
+// to Recoverable Items, not to Deleted Items.
+func (p *Provider) DeleteEmail(ctx context.Context, folder string, uid uint32) error {
+	return p.DeleteEmails(ctx, folder, []uint32{uid})
 }
-func (p *Provider) ArchiveEmails(context.Context, string, []uint32) error {
-	return backend.ErrNotSupported
+
+// ArchiveEmail moves a message to the well-known Archive folder.
+func (p *Provider) ArchiveEmail(ctx context.Context, folder string, uid uint32) error {
+	return p.ArchiveEmails(ctx, folder, []uint32{uid})
 }
-func (p *Provider) MoveEmails(context.Context, []uint32, string, string) error {
-	return backend.ErrNotSupported
+
+// MoveEmail moves a message to another folder.
+func (p *Provider) MoveEmail(ctx context.Context, uid uint32, srcFolder, dstFolder string) error {
+	return p.MoveEmails(ctx, []uint32{uid}, srcFolder, dstFolder)
 }
-func (p *Provider) Search(context.Context, string, backend.SearchQuery) ([]backend.Email, error) {
-	return nil, backend.ErrNotSupported
+
+// DeleteEmails deletes messages with $batch, 20 per request.
+func (p *Provider) DeleteEmails(ctx context.Context, folder string, uids []uint32) error {
+	return p.batch(ctx, folder, uids, func(id string) graphapi.BatchRequest {
+		return graphapi.BatchRequest{Method: http.MethodDelete, URL: messagePath(id)}
+	}, nil)
 }
-func (p *Provider) SendEmail(context.Context, *backend.OutgoingEmail) error {
-	return backend.ErrNotSupported
+
+// ArchiveEmails moves messages to the Archive folder.
+func (p *Provider) ArchiveEmails(ctx context.Context, folder string, uids []uint32) error {
+	return p.batch(ctx, folder, uids, moveRequest("archive"), func(err error) error {
+		if graphapi.IsNotFound(err) {
+			return errNoArchive
+		}
+		return err
+	})
+}
+
+// MoveEmails moves messages to dstFolder.
+func (p *Provider) MoveEmails(ctx context.Context, uids []uint32, srcFolder, dstFolder string) error {
+	target, starred, err := p.resolveFolder(ctx, dstFolder)
+	if err != nil {
+		return err
+	}
+	if starred {
+		return fmt.Errorf("graph: cannot move mail to %s", folderStarred)
+	}
+	return p.batch(ctx, srcFolder, uids, moveRequest(target), nil)
+}
+
+func moveRequest(destination string) func(string) graphapi.BatchRequest {
+	return func(id string) graphapi.BatchRequest {
+		return graphapi.BatchRequest{
+			Method: http.MethodPost,
+			URL:    messagePath(id) + "/move",
+			Body:   map[string]string{"destinationId": destination},
+		}
+	}
+}
+
+// batch sends one request per message through $batch and joins the errors
+// of those that failed. mapErr, if set, rewrites a failed message's error.
+func (p *Provider) batch(ctx context.Context, folder string, uids []uint32, build func(id string) graphapi.BatchRequest, mapErr func(error) error) error {
+	var errs []error
+	var reqs []graphapi.BatchRequest
+	seen := map[uint32]bool{}
+	for _, uid := range uids {
+		if seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		id, err := p.messageID(ctx, folder, uid)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		r := build(id)
+		r.ID = strconv.FormatUint(uint64(uid), 10)
+		reqs = append(reqs, r)
+	}
+	if len(reqs) == 0 {
+		return errors.Join(errs...)
+	}
+	resps, err := p.api.Batch(ctx, reqs)
+	if err != nil {
+		return err
+	}
+	var moved []string
+	for _, r := range reqs {
+		resp, ok := resps[r.ID]
+		if !ok {
+			errs = append(errs, fmt.Errorf("graph: no answer for UID %s", r.ID))
+			continue
+		}
+		if err := resp.Err(); err != nil {
+			if mapErr != nil {
+				err = mapErr(err)
+			}
+			errs = append(errs, err)
+			continue
+		}
+		// A move answers with the message; record its ID in case it changed.
+		var m struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(resp.Body, &m) == nil && m.ID != "" {
+			moved = append(moved, m.ID)
+		}
+	}
+	rememberIDs(p.account.ID, moved)
+	return errors.Join(errs...)
+}
+
+// SendEmail builds and sends a message; sender delivers it through Graph
+// for this account.
+func (p *Provider) SendEmail(_ context.Context, msg *backend.OutgoingEmail) error {
+	_, err := sender.SendEmail(
+		p.account, msg.To, msg.Cc, msg.Bcc, msg.Subject, msg.PlainBody, msg.HTMLBody,
+		msg.Images, msg.Attachments, msg.InReplyTo, msg.References,
+		msg.SignSMIME, msg.EncryptSMIME, msg.SignPGP, msg.EncryptPGP,
+	)
+	return err
 }
