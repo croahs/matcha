@@ -2,6 +2,7 @@ package fetcher
 
 import (
 	"github.com/floatpane/matcha/backend"
+	_ "github.com/floatpane/matcha/backend/graph"   // register graph backend
 	_ "github.com/floatpane/matcha/backend/jmap"    // register jmap backend
 	_ "github.com/floatpane/matcha/backend/maildir" // register maildir backend
 	_ "github.com/floatpane/matcha/backend/pop3"    // register pop3 backend
