@@ -31,6 +31,9 @@ const (
 	IMAPBatchActionTimeout = 60 * time.Second
 	// IMAPSearchTimeout bounds server-side IMAP search queries from main (main.go).
 	IMAPSearchTimeout = 60 * time.Second
+	// GraphRequestTimeout bounds one Microsoft Graph request, including a raw
+	// message download or a sendMail upload (internal/graphapi).
+	GraphRequestTimeout = 2 * time.Minute
 	// WKDLookupTimeout bounds Web Key Directory lookups for PGP public keys (pgp/wkd.go).
 	WKDLookupTimeout = 10 * time.Second
 )
