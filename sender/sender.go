@@ -28,6 +28,7 @@ import (
 	"github.com/emersion/go-pgpmail"
 	"github.com/floatpane/matcha/clib"
 	"github.com/floatpane/matcha/config"
+	"github.com/floatpane/matcha/internal/graphapi"
 	"github.com/floatpane/matcha/internal/httpclient"
 	"github.com/floatpane/matcha/internal/loglevel"
 	"github.com/floatpane/matcha/pgp"
@@ -125,14 +126,18 @@ func extractBareEmail(addr string) string {
 	return parsed.Address
 }
 
-// generateMessageID creates a unique Message-ID header.
+// generateMessageID creates a unique Message-ID header, <random@domain>,
+// with the sender address's domain on the right.
 func generateMessageID(from string) string {
-	buf := make([]byte, 16)
-	_, err := rand.Read(buf)
-	if err != nil {
-		return fmt.Sprintf("<%d.%s>", time.Now().UnixNano(), from)
+	domain := "localhost"
+	if addr := extractBareEmail(from); strings.Contains(addr, "@") {
+		domain = addr[strings.LastIndex(addr, "@")+1:]
 	}
-	return fmt.Sprintf("<%x@%s>", buf, from)
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("<%d@%s>", time.Now().UnixNano(), domain)
+	}
+	return fmt.Sprintf("<%x@%s>", buf, domain)
 }
 
 // containsMarkup returns true if the string contains Markdown or HTML elements.
@@ -226,6 +231,15 @@ func BuildEmail(account *config.Account, to, cc, bcc []string, subject, plainBod
 // DeliverRaw sends a pre-built raw MIME message without rebuilding it.
 // allRecipients must be the full envelope recipient list (to + cc + bcc).
 func DeliverRaw(account *config.Account, allRecipients []string, rawMsg []byte) error {
+	return deliver(account, allRecipients, rawMsg)
+}
+
+// deliver sends a built message: through Microsoft Graph's sendMail for
+// Graph accounts (Exchange then saves the Sent copy), over SMTP otherwise.
+func deliver(account *config.Account, allRecipients []string, rawMsg []byte) error {
+	if account.Protocol == "graph" {
+		return graphapi.SendMIME(context.Background(), account.Email, allRecipients, rawMsg)
+	}
 	return deliverSMTP(account, allRecipients, rawMsg)
 }
 
@@ -236,7 +250,7 @@ func SendEmail(account *config.Account, to, cc, bcc []string, subject, plainBody
 	}
 
 	allRecipients := append(append([]string{}, to...), append(cc, bcc...)...)
-	if err := deliverSMTP(account, allRecipients, rawMsg); err != nil {
+	if err := deliver(account, allRecipients, rawMsg); err != nil {
 		return nil, err
 	}
 	return rawMsg, nil
@@ -248,13 +262,16 @@ func buildEmailMsg(account *config.Account, to, cc, bcc []string, subject, plain
 	// Set top-level headers (From/To/Subject/Date/etc)
 	headers := map[string]string{
 		"From":         fromHeader,
-		"To":           strings.Join(to, ", "),
 		"Subject":      subject,
 		"Date":         time.Now().Format(time.RFC1123Z),
 		"Message-ID":   generateMessageID(account.GetSendAsEmail()),
 		"MIME-Version": "1.0",
 	}
 
+	// A Bcc-only message gets no To header rather than an empty one.
+	if len(to) > 0 {
+		headers["To"] = strings.Join(to, ", ")
+	}
 	if len(cc) > 0 {
 		headers["Cc"] = strings.Join(cc, ", ")
 	}
@@ -922,7 +939,7 @@ func SendCalendarReply(account *config.Account, to []string, subject, plainBody 
 	}
 
 	rawMsg := msg.Bytes()
-	if err := deliverSMTP(account, to, rawMsg); err != nil {
+	if err := deliver(account, to, rawMsg); err != nil {
 		return nil, err
 	}
 	return rawMsg, nil

@@ -1,3 +1,5 @@
 matcha
 result
 .demo-sandbox/
+
+__pycache__/

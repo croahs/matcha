@@ -2,14 +2,15 @@
 """
 OAuth2 helper for Matcha email client.
 
-Handles the full OAuth2 flow for Gmail and Outlook:
+Handles the full OAuth2 flow for Gmail and Outlook (IMAP/SMTP or Microsoft
+Graph):
   - Browser-based authorization
   - Localhost callback server for auth code capture
   - Token exchange and refresh
   - Secure token storage in ~/.config/matcha/oauth_tokens/
 
 Usage:
-  oauth.py auth   <email> [--provider gmail|outlook] [--client-id ID --client-secret SECRET]
+  oauth.py auth   <email> [--provider gmail|outlook|outlook-graph] [--client-id ID --client-secret SECRET]
   oauth.py token  <email>
   oauth.py revoke <email>
 
@@ -30,6 +31,11 @@ import time
 import urllib.parse
 import urllib.request
 import webbrowser
+
+try:
+    import fcntl
+except ImportError:  # Windows: token refreshes are not serialized
+    fcntl = None
 
 # --- Provider configuration ---
 
@@ -82,6 +88,26 @@ PROVIDERS = {
     },
 }
 
+# "outlook-graph" authorizes Microsoft Graph instead of IMAP/SMTP, for
+# accounts with "protocol": "graph". It reuses Outlook's app registration
+# (oauth_client_outlook.json), which may name a "tenant_id" for apps
+# registered as single-tenant; the default is "common".
+PROVIDERS["outlook-graph"] = dict(
+    PROVIDERS["outlook"],
+    name="Outlook (Microsoft Graph)",
+    scopes=[
+        "https://graph.microsoft.com/Mail.ReadWrite",
+        "https://graph.microsoft.com/Mail.Send",
+        "offline_access",
+        "https://graph.microsoft.com/User.Read",
+    ],
+    # Work tenants that pre-grant admin consent fail or loop on
+    # prompt=consent.
+    extra_auth_params={"prompt": "select_account"},
+)
+
+MICROSOFT_PROVIDERS = ("outlook", "outlook-graph")
+
 REDIRECT_PORT = 8189
 REDIRECT_URI = f"http://localhost:{REDIRECT_PORT}"
 
@@ -110,11 +136,35 @@ def load_tokens(email):
 
 
 def save_tokens(email, tokens):
-    """Save tokens to disk with restrictive permissions."""
+    """Save tokens to disk with restrictive permissions, atomically, so a
+    concurrent reader never sees a truncated file."""
     path = token_file_for(email)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp = f"{path}.tmp-{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(tokens, f, indent=2)
+    os.replace(tmp, path)
+
+
+class token_lock:
+    """Exclusive lock on an account's token file while it is refreshed, so
+    the TUI and the daemon never refresh at once and lose a rotated refresh
+    token."""
+
+    def __init__(self, email):
+        self.path = token_file_for(email) + ".lock"
+        self.fd = None
+
+    def __enter__(self):
+        if fcntl is not None:
+            self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
 
 
 def client_credentials_file_for(provider):
@@ -123,6 +173,9 @@ def client_credentials_file_for(provider):
     if provider == "gmail":
         # Keep backwards-compatible path for Gmail
         return os.path.join(home, ".config", "matcha", "oauth_client.json")
+    if provider == "outlook-graph":
+        # Same app registration as Outlook over IMAP
+        provider = "outlook"
     return os.path.join(home, ".config", "matcha", f"oauth_client_{provider}.json")
 
 
@@ -147,12 +200,41 @@ def load_client_credentials(provider):
     return data.get("client_id"), data.get("client_secret")
 
 
-def save_client_credentials(provider, client_id, client_secret):
-    """Save OAuth2 client credentials for the given provider."""
+def load_tenant(provider):
+    """Return the Microsoft tenant of the provider's app registration."""
     path = client_credentials_file_for(provider)
+    try:
+        with open(path, "r") as f:
+            return json.load(f).get("tenant_id") or "common"
+    except (OSError, ValueError):
+        return "common"
+
+
+def endpoint(provider, kind):
+    """Return the provider's auth or token endpoint, for Microsoft with the
+    configured tenant in place of "common"."""
+    url = PROVIDERS[provider][kind]
+    if provider in MICROSOFT_PROVIDERS:
+        tenant = urllib.parse.quote(load_tenant(provider), safe="")
+        url = url.replace("/common/", f"/{tenant}/", 1)
+    return url
+
+
+def save_client_credentials(provider, client_id, client_secret):
+    """Save OAuth2 client credentials for the given provider, keeping any
+    other settings in the file (tenant_id)."""
+    path = client_credentials_file_for(provider)
+    data = {}
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        pass
+    data["client_id"] = client_id
+    data["client_secret"] = client_secret
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump({"client_id": client_id, "client_secret": client_secret}, f, indent=2)
+        json.dump(data, f, indent=2)
 
 
 def exchange_code(code, client_id, client_secret, provider):
@@ -168,7 +250,7 @@ def exchange_code(code, client_id, client_secret, provider):
         }
     ).encode()
 
-    req = urllib.request.Request(cfg["token_endpoint"], data=data, method="POST")
+    req = urllib.request.Request(endpoint(provider, "token_endpoint"), data=data, method="POST")
     req.add_header("Content-Type", "application/x-www-form-urlencoded")
 
     try:
@@ -190,13 +272,13 @@ def refresh_access_token(refresh_token, client_id, client_secret, provider):
         "client_secret": client_secret,
         "grant_type": "refresh_token",
     }
-    # Outlook requires scope on refresh
-    if provider == "outlook":
+    # Microsoft requires scope on refresh
+    if provider in MICROSOFT_PROVIDERS:
         params["scope"] = " ".join(cfg["scopes"])
 
     data = urllib.parse.urlencode(params).encode()
 
-    req = urllib.request.Request(cfg["token_endpoint"], data=data, method="POST")
+    req = urllib.request.Request(endpoint(provider, "token_endpoint"), data=data, method="POST")
     req.add_header("Content-Type", "application/x-www-form-urlencoded")
 
     with urllib.request.urlopen(req) as resp:
@@ -307,7 +389,7 @@ def do_auth(email, provider, client_id, client_secret):
     }
     auth_params.update(cfg["extra_auth_params"])
 
-    auth_url = f"{cfg['auth_endpoint']}?{urllib.parse.urlencode(auth_params)}"
+    auth_url = f"{endpoint(provider, 'auth_endpoint')}?{urllib.parse.urlencode(auth_params)}"
 
     # Reset handler state
     OAuthCallbackHandler.auth_code = None
@@ -368,37 +450,46 @@ def do_token(email):
         print("No tokens found. Run 'auth' first.", file=sys.stderr)
         sys.exit(1)
 
-    provider = tokens.get("provider", "gmail")
-
     # Check if token is expired (with 5 minute buffer)
     if time.time() >= tokens.get("expires_at", 0) - 300:
-        client_id, client_secret = load_client_credentials(provider)
-        if not client_id or not client_secret:
-            print("No client credentials found. Run 'auth' first.", file=sys.stderr)
-            sys.exit(1)
-
-        refresh_token = tokens.get("refresh_token")
-        if not refresh_token:
-            print("No refresh token available. Run 'auth' again.", file=sys.stderr)
-            sys.exit(1)
-
-        try:
-            new_tokens = refresh_access_token(
-                refresh_token, client_id, client_secret, provider
-            )
-        except urllib.error.HTTPError as e:
-            print(f"Token refresh failed: {e}", file=sys.stderr)
-            sys.exit(1)
-
-        tokens["access_token"] = new_tokens["access_token"]
-        tokens["expires_at"] = int(time.time()) + new_tokens.get("expires_in", 3600)
-        # Refresh tokens may be rotated
-        if "refresh_token" in new_tokens:
-            tokens["refresh_token"] = new_tokens["refresh_token"]
-
-        save_tokens(email, tokens)
+        with token_lock(email):
+            # Another process may have refreshed while this one waited.
+            tokens = load_tokens(email)
+            if time.time() >= tokens.get("expires_at", 0) - 300:
+                tokens = refresh_tokens(email, tokens)
 
     print(tokens["access_token"])
+
+
+def refresh_tokens(email, tokens):
+    """Refresh and store an account's tokens. Hold token_lock."""
+    provider = tokens.get("provider", "gmail")
+    client_id, client_secret = load_client_credentials(provider)
+    if not client_id or not client_secret:
+        print("No client credentials found. Run 'auth' first.", file=sys.stderr)
+        sys.exit(1)
+
+    refresh_token = tokens.get("refresh_token")
+    if not refresh_token:
+        print("No refresh token available. Run 'auth' again.", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        new_tokens = refresh_access_token(
+            refresh_token, client_id, client_secret, provider
+        )
+    except urllib.error.HTTPError as e:
+        print(f"Token refresh failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    tokens["access_token"] = new_tokens["access_token"]
+    tokens["expires_at"] = int(time.time()) + new_tokens.get("expires_in", 3600)
+    # Refresh tokens may be rotated
+    if "refresh_token" in new_tokens:
+        tokens["refresh_token"] = new_tokens["refresh_token"]
+
+    save_tokens(email, tokens)
+    return tokens
 
 
 def do_revoke(email):
@@ -439,8 +530,8 @@ def main():
     auth_parser.add_argument("email", help="Email address")
     auth_parser.add_argument(
         "--provider",
-        help="OAuth2 provider (gmail or outlook)",
-        choices=["gmail", "outlook"],
+        help="OAuth2 provider (gmail, outlook, or outlook-graph for Microsoft Graph)",
+        choices=["gmail", "outlook", "outlook-graph"],
     )
     auth_parser.add_argument("--client-id", help="OAuth2 client ID")
     auth_parser.add_argument("--client-secret", help="OAuth2 client secret")
@@ -463,7 +554,7 @@ def main():
             print(
                 "Error: Could not detect provider from email address.", file=sys.stderr
             )
-            print("Use --provider gmail or --provider outlook", file=sys.stderr)
+            print("Use --provider gmail, outlook or outlook-graph", file=sys.stderr)
             sys.exit(1)
 
         client_id = args.client_id

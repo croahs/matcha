@@ -932,7 +932,7 @@ func (m *Model) runOAuth2Flow(account config.Account) tea.Cmd {
 	ch := make(chan tea.Msg, 16)
 	m.oauthCh = ch
 	go func() {
-		err := config.RunOAuth2Flow(account.Email, account.ServiceProvider, "", "", func(line string) {
+		err := config.RunOAuth2Flow(account.Email, config.OAuthProviderFor(&account), "", "", func(line string) {
 			ch <- tui.OAuth2ProgressMsg{Line: line}
 		})
 		ch <- tui.OAuth2CompleteMsg{Email: account.Email, Err: err}

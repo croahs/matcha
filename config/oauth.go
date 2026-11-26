@@ -22,6 +22,16 @@ func (a *Account) IsOAuth2() bool {
 	return a.AuthMethod == "oauth2"
 }
 
+// OAuthProviderFor returns the OAuth2 provider key the helper script
+// authorizes the account with. Graph accounts need Graph scopes, which the
+// "outlook-graph" key asks for; others use their service provider.
+func OAuthProviderFor(a *Account) string {
+	if a.Protocol == "graph" {
+		return "outlook-graph"
+	}
+	return a.ServiceProvider
+}
+
 // OAuthScriptPath returns the path to the OAuth2 Python helper script.
 // The script is embedded in the binary and extracted to ~/.config/matcha/oauth/
 // on first use.
@@ -85,7 +95,8 @@ func GetOAuth2Token(email string) (string, error) {
 
 // RunOAuth2Flow launches the OAuth2 authorization flow by invoking the Python
 // helper script. It opens the user's browser for authorization.
-// provider should be "gmail" or "outlook". If empty, the script auto-detects from the email.
+// provider should be "gmail", "outlook" or "outlook-graph" (see
+// OAuthProviderFor). If empty, the script auto-detects from the email.
 // clientID and clientSecret are optional — if empty, the script uses stored credentials.
 // onOutput, if non-nil, receives each progress line the script writes to stderr
 // (including the authorization URL) as it happens.

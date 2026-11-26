@@ -94,42 +94,21 @@ func TestSMTPHelloHostname(t *testing.T) {
 	}
 }
 
-// TestGenerateMessageID ensures the Message-ID has the correct format.
+// TestGenerateMessageID ensures the Message-ID is <random@domain>, with the
+// sender's domain on the right and exactly one '@'.
 func TestGenerateMessageID(t *testing.T) {
-	from := "test@example.com"
-	msgID := generateMessageID(from)
-
-	// Check if the message ID is enclosed in angle brackets.
-	if !strings.HasPrefix(msgID, "<") || !strings.HasSuffix(msgID, ">") {
-		t.Errorf("Message-ID should be enclosed in angle brackets, got %s", msgID)
+	for _, from := range []string{"test@example.com", "Test <test@example.com>"} {
+		msgID := generateMessageID(from)
+		if !strings.HasPrefix(msgID, "<") || !strings.HasSuffix(msgID, ">") {
+			t.Errorf("Message-ID should be enclosed in angle brackets, got %s", msgID)
+		}
+		left, right, ok := strings.Cut(strings.Trim(msgID, "<>"), "@")
+		if !ok || left == "" || right != "example.com" {
+			t.Errorf("generateMessageID(%q) = %s, want <random@example.com>", from, msgID)
+		}
 	}
-
-	// Check if the 'from' address is part of the message ID.
-	if !strings.Contains(msgID, from) {
-		t.Errorf("Message-ID should contain the from address, got %s", msgID)
-	}
-
-	// The original check was too simple and failed because the 'from' address itself contains an '@'.
-	// A Message-ID is generally <unique-part@domain>. The current implementation uses the full 'from' address as the domain part.
-	// This revised check validates that structure correctly.
-	unwrappedID := strings.Trim(msgID, "<>")
-
-	// Ensure there's at least one '@' symbol.
-	if !strings.Contains(unwrappedID, "@") {
-		t.Errorf("Message-ID should contain an '@' symbol, got %s", msgID)
-	}
-
-	// Check that the ID ends with the full 'from' address, preceded by an '@'.
-	// This confirms the structure is <random_part>@<from_address>.
-	expectedSuffix := "@" + from
-	if !strings.HasSuffix(unwrappedID, expectedSuffix) {
-		t.Errorf("Message-ID should end with '@' + from address. Got %s, expected suffix %s", unwrappedID, expectedSuffix)
-	}
-
-	// Check that the part before the suffix is not empty.
-	randomPart := strings.TrimSuffix(unwrappedID, expectedSuffix)
-	if randomPart == "" {
-		t.Errorf("Message-ID has an empty random part, got %s", msgID)
+	if got := generateMessageID(""); !strings.HasSuffix(got, "@localhost>") {
+		t.Errorf("no sender: %s", got)
 	}
 }
 

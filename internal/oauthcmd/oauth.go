@@ -12,7 +12,7 @@ import (
 // Run implements the CLI entrypoint for `matcha oauth`.
 // Usage:
 //
-//	matcha oauth auth   <email> [--provider gmail|outlook] [--client-id ID --client-secret SECRET]
+//	matcha oauth auth   <email> [--provider gmail|outlook|outlook-graph] [--client-id ID --client-secret SECRET]
 //	matcha oauth token  <email>
 //	matcha oauth revoke <email>
 func Run(args []string) {
@@ -25,13 +25,16 @@ func Run(args []string) {
 		loglevel.Infof("  revoke <email>  Revoke and delete stored OAuth2 tokens")
 		loglevel.Infof("")
 		loglevel.Infof("Flags for auth:")
-		loglevel.Infof("  --provider gmail|outlook  OAuth2 provider (auto-detected from email)")
+		loglevel.Infof("  --provider gmail|outlook|outlook-graph")
+		loglevel.Infof("                            OAuth2 provider (auto-detected from email);")
+		loglevel.Infof("                            outlook-graph for accounts with protocol \"graph\"")
 		loglevel.Infof("  --client-id ID            OAuth2 client ID")
 		loglevel.Infof("  --client-secret SECRET    OAuth2 client secret")
 		loglevel.Infof("")
 		loglevel.Infof("Credentials are stored per provider in:")
 		loglevel.Infof("  Gmail:   ~/.config/matcha/oauth_client.json")
-		loglevel.Infof("  Outlook: ~/.config/matcha/oauth_client_outlook.json")
+		loglevel.Infof("  Outlook: ~/.config/matcha/oauth_client_outlook.json (also outlook-graph;")
+		loglevel.Infof("           an optional \"tenant_id\" replaces the \"common\" tenant)")
 		os.Exit(1)
 	}
 
