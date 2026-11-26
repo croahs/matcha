@@ -9,7 +9,7 @@ import (
 )
 
 // hasBackendProvider reports whether the account is served by a non-IMAP
-// backend ("maildir", "jmap" or "pop3") and should be routed through the
+// backend ("maildir", "jmap", "pop3" or "graph") and should be routed through the
 // backend.Provider abstraction instead of the legacy IMAP code path. POP3 was
 // missing, so POP3 accounts were fetched over IMAP with an empty server name
 // and always showed an empty inbox.
@@ -18,7 +18,7 @@ func hasBackendProvider(account *config.Account) bool {
 		return false
 	}
 	switch account.Protocol {
-	case "maildir", "jmap", "pop3":
+	case "maildir", "jmap", "pop3", "graph":
 		return true
 	default:
 		return false

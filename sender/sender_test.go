@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/floatpane/matcha/config"
 )
 
 type failingReader struct{}
@@ -171,5 +173,12 @@ func TestExtractBareEmail(t *testing.T) {
 				t.Errorf("extractBareEmail(%q) = %q, want %q", tt.input, got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestDeliverSMTPRefusesGraph(t *testing.T) {
+	acct := &config.Account{Protocol: "graph", ServiceProvider: "outlook", Email: "me@example.com"}
+	if err := deliverSMTP(acct, []string{"you@example.com"}, []byte("x")); !errors.Is(err, ErrSMTPDisabled) {
+		t.Fatalf("deliverSMTP: got %v, want ErrSMTPDisabled", err)
 	}
 }

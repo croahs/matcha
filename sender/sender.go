@@ -223,31 +223,20 @@ func BuildEmail(account *config.Account, to, cc, bcc []string, subject, plainBod
 	return buildEmailMsg(account, to, cc, bcc, subject, plainBody, htmlBody, images, attachments, inReplyTo, references, signSMIME, encryptSMIME, signPGP, encryptPGP)
 }
 
-// DeliverRaw sends a pre-built raw MIME message via SMTP without rebuilding it.
+// DeliverRaw sends a pre-built raw MIME message without rebuilding it.
 // allRecipients must be the full envelope recipient list (to + cc + bcc).
 func DeliverRaw(account *config.Account, allRecipients []string, rawMsg []byte) error {
-	smtpServer := account.GetSMTPServer()
-	if smtpServer == "" {
-		return fmt.Errorf("unsupported or missing service_provider: %s", account.ServiceProvider)
-	}
-	return deliverSMTP(account, smtpServer, account.GetSMTPPort(), allRecipients, rawMsg)
+	return deliverSMTP(account, allRecipients, rawMsg)
 }
 
 func SendEmail(account *config.Account, to, cc, bcc []string, subject, plainBody, htmlBody string, images map[string][]byte, attachments map[string][]byte, inReplyTo string, references []string, signSMIME bool, encryptSMIME bool, signPGP bool, encryptPGP bool) ([]byte, error) {
-	smtpServer := account.GetSMTPServer()
-	smtpPort := account.GetSMTPPort()
-
-	if smtpServer == "" {
-		return nil, fmt.Errorf("unsupported or missing service_provider: %s", account.ServiceProvider)
-	}
-
 	rawMsg, err := buildEmailMsg(account, to, cc, bcc, subject, plainBody, htmlBody, images, attachments, inReplyTo, references, signSMIME, encryptSMIME, signPGP, encryptPGP)
 	if err != nil {
 		return nil, err
 	}
 
 	allRecipients := append(append([]string{}, to...), append(cc, bcc...)...)
-	if err := deliverSMTP(account, smtpServer, smtpPort, allRecipients, rawMsg); err != nil {
+	if err := deliverSMTP(account, allRecipients, rawMsg); err != nil {
 		return nil, err
 	}
 	return rawMsg, nil
@@ -709,8 +698,20 @@ func buildEmailMsg(account *config.Account, to, cc, bcc []string, subject, plain
 	return msg.Bytes(), nil
 }
 
+// ErrSMTPDisabled is returned instead of dialing SMTP for an account whose
+// protocol must never use it (Microsoft Graph accounts).
+var ErrSMTPDisabled = errors.New("smtp is disabled for this account")
+
 // deliverSMTP sends rawMsg to allRecipients via SMTP using account credentials.
-func deliverSMTP(account *config.Account, smtpServer string, smtpPort int, allRecipients []string, rawMsg []byte) error {
+func deliverSMTP(account *config.Account, allRecipients []string, rawMsg []byte) error {
+	if account.Protocol == "graph" {
+		return ErrSMTPDisabled
+	}
+	smtpServer := account.GetSMTPServer()
+	smtpPort := account.GetSMTPPort()
+	if smtpServer == "" {
+		return fmt.Errorf("unsupported or missing service_provider: %s", account.ServiceProvider)
+	}
 	addr := net.JoinHostPort(smtpServer, fmt.Sprintf("%d", smtpPort))
 
 	smtpUser := account.GetSMTPUsername()
@@ -824,21 +825,6 @@ func deliverSMTP(account *config.Account, smtpServer string, smtpPort int, allRe
 // - multipart/alternative with text/plain + text/calendar; method=REPLY
 // - text/calendar part must NOT be Content-Disposition: attachment
 func SendCalendarReply(account *config.Account, to []string, subject, plainBody string, icsData []byte, inReplyTo string, references []string) ([]byte, error) { //nolint:gocyclo
-	smtpServer := account.GetSMTPServer()
-	smtpPort := account.GetSMTPPort()
-
-	if smtpServer == "" {
-		return nil, fmt.Errorf("unsupported or missing service_provider: %s", account.ServiceProvider)
-	}
-
-	smtpUser := account.GetSMTPUsername()
-	smtpPass := account.GetSMTPPassword()
-	if smtpPass == "" {
-		smtpPass = account.ResolvePassword()
-	}
-	plainAuth := smtp.PlainAuth("", smtpUser, smtpPass, smtpServer)
-	loginAuthFallback := &loginAuth{username: smtpUser, password: smtpPass}
-
 	fromHeader := account.FormatFromHeader()
 
 	var msg bytes.Buffer
@@ -935,112 +921,10 @@ func SendCalendarReply(account *config.Account, to []string, subject, plainBody 
 		return nil, err
 	}
 
-	// Send via SMTP
-	addr := net.JoinHostPort(smtpServer, fmt.Sprintf("%d", smtpPort))
-
-	tlsConfig := &tls.Config{
-		ServerName:         smtpServer,
-		InsecureSkipVerify: account.Insecure, //nolint:gosec
-		MinVersion:         tls.VersionTLS12,
-		ClientSessionCache: account.GetClientSessionCache(),
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			loglevel.Debugf("SMTP TLS connection resumed: %t", cs.DidResume)
-			return nil
-		},
-	}
-
-	var c *smtp.Client
-
-	if smtpPort == 465 {
-		dialer := tls.Dialer{
-			NetDialer: &net.Dialer{Timeout: httpclient.SMTPDialTimeout},
-			Config:    tlsConfig,
-		}
-		conn, err := dialer.DialContext(context.Background(), "tcp", addr)
-		if err != nil {
-			return nil, err
-		}
-		c, err = smtp.NewClient(conn, smtpServer)
-		if err != nil {
-			conn.Close() //nolint:errcheck,gosec
-			return nil, err
-		}
-	} else {
-		nd := &net.Dialer{Timeout: httpclient.SMTPDialTimeout}
-		conn, dialErr := nd.DialContext(context.Background(), "tcp", addr)
-		if dialErr != nil {
-			return nil, dialErr
-		}
-		c, err = smtp.NewClient(conn, smtpServer)
-		if err != nil {
-			conn.Close() //nolint:errcheck,gosec
-			return nil, err
-		}
-	}
-	defer c.Close() //nolint:errcheck
-
-	if err = c.Hello(smtpHelloHostname()); err != nil {
+	rawMsg := msg.Bytes()
+	if err := deliverSMTP(account, to, rawMsg); err != nil {
 		return nil, err
 	}
-
-	if smtpPort != 465 {
-		if ok, _ := c.Extension("STARTTLS"); ok {
-			if err = c.StartTLS(tlsConfig); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	if ok, mechs := c.Extension("AUTH"); ok {
-		mechList := strings.ToUpper(mechs)
-		switch {
-		case account.IsOAuth2():
-			token, tokenErr := config.GetOAuth2Token(account.Email)
-			if tokenErr != nil {
-				return nil, fmt.Errorf("oauth2: %w", tokenErr)
-			}
-			err = c.Auth(&xoauth2Auth{username: account.Email, token: token})
-		case strings.Contains(mechList, "PLAIN"):
-			err = c.Auth(plainAuth)
-		case strings.Contains(mechList, "LOGIN"):
-			err = c.Auth(loginAuthFallback)
-		default:
-			err = c.Auth(plainAuth)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if err = c.Mail(extractBareEmail(account.GetSendAsEmail())); err != nil {
-		return nil, err
-	}
-	for _, r := range to {
-		if err = c.Rcpt(r); err != nil {
-			return nil, err
-		}
-	}
-
-	w, err := c.Data()
-	if err != nil {
-		return nil, err
-	}
-	_, err = w.Write(msg.Bytes())
-	if err != nil {
-		return nil, err
-	}
-	err = w.Close()
-	if err != nil {
-		return nil, err
-	}
-
-	rawMsg := make([]byte, len(msg.Bytes()))
-	copy(rawMsg, msg.Bytes())
-
-	if err := c.Quit(); err != nil {
-		return nil, err
-	}
-
 	return rawMsg, nil
 }
 

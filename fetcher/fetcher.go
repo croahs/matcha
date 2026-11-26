@@ -432,7 +432,14 @@ func connect(account *config.Account) (*imapclient.Client, error) {
 	return connectWithOptions(account, nil)
 }
 
+// ErrIMAPDisabled is returned instead of dialing IMAP for an account whose
+// protocol must never use it (Microsoft Graph accounts).
+var ErrIMAPDisabled = errors.New("imap is disabled for this account")
+
 func connectWithOptions(account *config.Account, extraOpts *imapclient.Options) (*imapclient.Client, error) {
+	if account.Protocol == "graph" {
+		return nil, ErrIMAPDisabled
+	}
 	imapServer := account.GetIMAPServer()
 	imapPort := account.GetIMAPPort()
 
@@ -1757,20 +1764,34 @@ func MoveEmailsToFolder(account *config.Account, uids []uint32, sourceFolder, de
 
 // Convenience wrappers defaulting to INBOX for existing call sites.
 
+// roleMailbox finds the mailbox of a role for the legacy Sent/Trash/Archive
+// wrappers. IMAP accounts look it up by special-use attribute, falling back
+// to the provider's usual name; backend accounts resolve the shown role name
+// themselves and must not dial IMAP for it.
+func roleMailbox(account *config.Account, attr imap.MailboxAttr, role string, fallback func(*config.Account) string) (string, error) {
+	if hasBackendProvider(account) {
+		return role, nil
+	}
+	c, err := connect(account)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close() //nolint:errcheck
+	mailbox, err := getMailboxByAttr(c, attr)
+	if err != nil {
+		mailbox = fallback(account)
+	}
+	return mailbox, nil
+}
+
 func FetchEmails(account *config.Account, limit, offset uint32) ([]Email, error) {
 	return FetchMailboxEmails(account, "INBOX", limit, offset)
 }
 
 func FetchSentEmails(account *config.Account, limit, offset uint32) ([]Email, error) {
-	c, err := connect(account)
+	sentMailbox, err := roleMailbox(account, imap.MailboxAttrSent, FolderSent, getSentMailbox)
 	if err != nil {
 		return nil, err
-	}
-	defer c.Close() //nolint:errcheck
-
-	sentMailbox, err := getMailboxByAttr(c, imap.MailboxAttrSent)
-	if err != nil {
-		sentMailbox = getSentMailbox(account)
 	}
 
 	return FetchMailboxEmails(account, sentMailbox, limit, offset)
@@ -1781,15 +1802,9 @@ func FetchEmailBody(account *config.Account, uid uint32) (string, string, []Atta
 }
 
 func FetchSentEmailBody(account *config.Account, uid uint32) (string, string, []Attachment, error) {
-	c, err := connect(account)
+	sentMailbox, err := roleMailbox(account, imap.MailboxAttrSent, FolderSent, getSentMailbox)
 	if err != nil {
 		return "", "", nil, err
-	}
-	defer c.Close() //nolint:errcheck
-
-	sentMailbox, err := getMailboxByAttr(c, imap.MailboxAttrSent)
-	if err != nil {
-		sentMailbox = getSentMailbox(account)
 	}
 
 	return FetchEmailBodyFromMailbox(account, sentMailbox, uid)
@@ -1800,15 +1815,9 @@ func FetchAttachment(account *config.Account, uid uint32, partID string, encodin
 }
 
 func FetchSentAttachment(account *config.Account, uid uint32, partID string, encoding string) ([]byte, error) {
-	c, err := connect(account)
+	sentMailbox, err := roleMailbox(account, imap.MailboxAttrSent, FolderSent, getSentMailbox)
 	if err != nil {
 		return nil, err
-	}
-	defer c.Close() //nolint:errcheck
-
-	sentMailbox, err := getMailboxByAttr(c, imap.MailboxAttrSent)
-	if err != nil {
-		sentMailbox = getSentMailbox(account)
 	}
 
 	return FetchAttachmentFromMailbox(account, sentMailbox, uid, partID, encoding)
@@ -1819,15 +1828,9 @@ func DeleteEmail(account *config.Account, uid uint32) error {
 }
 
 func DeleteSentEmail(account *config.Account, uid uint32) error {
-	c, err := connect(account)
+	sentMailbox, err := roleMailbox(account, imap.MailboxAttrSent, FolderSent, getSentMailbox)
 	if err != nil {
 		return err
-	}
-	defer c.Close() //nolint:errcheck
-
-	sentMailbox, err := getMailboxByAttr(c, imap.MailboxAttrSent)
-	if err != nil {
-		sentMailbox = getSentMailbox(account)
 	}
 
 	return DeleteEmailFromMailbox(account, sentMailbox, uid)
@@ -1838,15 +1841,9 @@ func ArchiveEmail(account *config.Account, uid uint32) error {
 }
 
 func ArchiveSentEmail(account *config.Account, uid uint32) error {
-	c, err := connect(account)
+	sentMailbox, err := roleMailbox(account, imap.MailboxAttrSent, FolderSent, getSentMailbox)
 	if err != nil {
 		return err
-	}
-	defer c.Close() //nolint:errcheck
-
-	sentMailbox, err := getMailboxByAttr(c, imap.MailboxAttrSent)
-	if err != nil {
-		sentMailbox = getSentMailbox(account)
 	}
 
 	return ArchiveEmailFromMailbox(account, sentMailbox, uid)
@@ -1911,17 +1908,9 @@ func getArchiveMailbox(account *config.Account) string {
 
 // FetchTrashEmails fetches emails from the trash folder
 func FetchTrashEmails(account *config.Account, limit, offset uint32) ([]Email, error) {
-	c, err := connect(account)
+	trashMailbox, err := roleMailbox(account, imap.MailboxAttrTrash, FolderTrash, getTrashMailbox)
 	if err != nil {
 		return nil, err
-	}
-	defer c.Close() //nolint:errcheck
-
-	// Try to find trash by attribute first
-	trashMailbox, err := getMailboxByAttr(c, imap.MailboxAttrTrash)
-	if err != nil {
-		// Fallback to hardcoded path
-		trashMailbox = getTrashMailbox(account)
 	}
 
 	return FetchMailboxEmails(account, trashMailbox, limit, offset)
@@ -1930,6 +1919,9 @@ func FetchTrashEmails(account *config.Account, limit, offset uint32) ([]Email, e
 // FetchArchiveEmails fetches emails from the archive/all mail folder
 // Archive contains all emails, so we match where user is sender OR recipient
 func FetchArchiveEmails(account *config.Account, limit, offset uint32) ([]Email, error) {
+	if hasBackendProvider(account) {
+		return FetchMailboxEmails(account, FolderArchive, limit, offset)
+	}
 	c, err := connect(account)
 	if err != nil {
 		return nil, err
@@ -2062,15 +2054,9 @@ func FetchArchiveEmails(account *config.Account, limit, offset uint32) ([]Email,
 
 // FetchTrashEmailBody fetches the body of an email from trash
 func FetchTrashEmailBody(account *config.Account, uid uint32) (string, string, []Attachment, error) {
-	c, err := connect(account)
+	trashMailbox, err := roleMailbox(account, imap.MailboxAttrTrash, FolderTrash, getTrashMailbox)
 	if err != nil {
 		return "", "", nil, err
-	}
-	defer c.Close() //nolint:errcheck
-
-	trashMailbox, err := getMailboxByAttr(c, imap.MailboxAttrTrash)
-	if err != nil {
-		trashMailbox = getTrashMailbox(account)
 	}
 
 	return FetchEmailBodyFromMailbox(account, trashMailbox, uid)
@@ -2078,15 +2064,9 @@ func FetchTrashEmailBody(account *config.Account, uid uint32) (string, string, [
 
 // FetchArchiveEmailBody fetches the body of an email from archive
 func FetchArchiveEmailBody(account *config.Account, uid uint32) (string, string, []Attachment, error) {
-	c, err := connect(account)
+	archiveMailbox, err := roleMailbox(account, imap.MailboxAttrAll, FolderArchive, getArchiveMailbox)
 	if err != nil {
 		return "", "", nil, err
-	}
-	defer c.Close() //nolint:errcheck
-
-	archiveMailbox, err := getMailboxByAttr(c, imap.MailboxAttrAll)
-	if err != nil {
-		archiveMailbox = getArchiveMailbox(account)
 	}
 
 	return FetchEmailBodyFromMailbox(account, archiveMailbox, uid)
@@ -2094,15 +2074,9 @@ func FetchArchiveEmailBody(account *config.Account, uid uint32) (string, string,
 
 // FetchTrashAttachment fetches an attachment from trash
 func FetchTrashAttachment(account *config.Account, uid uint32, partID string, encoding string) ([]byte, error) {
-	c, err := connect(account)
+	trashMailbox, err := roleMailbox(account, imap.MailboxAttrTrash, FolderTrash, getTrashMailbox)
 	if err != nil {
 		return nil, err
-	}
-	defer c.Close() //nolint:errcheck
-
-	trashMailbox, err := getMailboxByAttr(c, imap.MailboxAttrTrash)
-	if err != nil {
-		trashMailbox = getTrashMailbox(account)
 	}
 
 	return FetchAttachmentFromMailbox(account, trashMailbox, uid, partID, encoding)
@@ -2110,15 +2084,9 @@ func FetchTrashAttachment(account *config.Account, uid uint32, partID string, en
 
 // FetchArchiveAttachment fetches an attachment from archive
 func FetchArchiveAttachment(account *config.Account, uid uint32, partID string, encoding string) ([]byte, error) {
-	c, err := connect(account)
+	archiveMailbox, err := roleMailbox(account, imap.MailboxAttrAll, FolderArchive, getArchiveMailbox)
 	if err != nil {
 		return nil, err
-	}
-	defer c.Close() //nolint:errcheck
-
-	archiveMailbox, err := getMailboxByAttr(c, imap.MailboxAttrAll)
-	if err != nil {
-		archiveMailbox = getArchiveMailbox(account)
 	}
 
 	return FetchAttachmentFromMailbox(account, archiveMailbox, uid, partID, encoding)
@@ -2126,15 +2094,9 @@ func FetchArchiveAttachment(account *config.Account, uid uint32, partID string, 
 
 // DeleteTrashEmail permanently deletes an email from trash
 func DeleteTrashEmail(account *config.Account, uid uint32) error {
-	c, err := connect(account)
+	trashMailbox, err := roleMailbox(account, imap.MailboxAttrTrash, FolderTrash, getTrashMailbox)
 	if err != nil {
 		return err
-	}
-	defer c.Close() //nolint:errcheck
-
-	trashMailbox, err := getMailboxByAttr(c, imap.MailboxAttrTrash)
-	if err != nil {
-		trashMailbox = getTrashMailbox(account)
 	}
 
 	return DeleteEmailFromMailbox(account, trashMailbox, uid)
@@ -2142,15 +2104,9 @@ func DeleteTrashEmail(account *config.Account, uid uint32) error {
 
 // DeleteArchiveEmail deletes an email from archive (moves to trash)
 func DeleteArchiveEmail(account *config.Account, uid uint32) error {
-	c, err := connect(account)
+	archiveMailbox, err := roleMailbox(account, imap.MailboxAttrAll, FolderArchive, getArchiveMailbox)
 	if err != nil {
 		return err
-	}
-	defer c.Close() //nolint:errcheck
-
-	archiveMailbox, err := getMailboxByAttr(c, imap.MailboxAttrAll)
-	if err != nil {
-		archiveMailbox = getArchiveMailbox(account)
 	}
 
 	return DeleteEmailFromMailbox(account, archiveMailbox, uid)
