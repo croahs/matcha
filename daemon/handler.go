@@ -129,12 +129,21 @@ func (d *Daemon) handleFetchEmailBody(ctx context.Context, _ *daemonrpc.Conn, pa
 	// Convert backend.Attachment to daemonrpc.AttachmentInfo for wire transfer.
 	var attInfos []daemonrpc.AttachmentInfo
 	for _, att := range attachments {
-		attInfos = append(attInfos, daemonrpc.AttachmentInfo{
-			Filename: att.Filename,
-			PartID:   att.PartID,
-			Encoding: att.Encoding,
-			MIMEType: att.MIMEType,
-		})
+		info := daemonrpc.AttachmentInfo{
+			Filename:         att.Filename,
+			PartID:           att.PartID,
+			Encoding:         att.Encoding,
+			MIMEType:         att.MIMEType,
+			ContentID:        att.ContentID,
+			Inline:           att.Inline,
+			IsCalendarInvite: att.IsCalendarInvite,
+		}
+		if att.IsCalendarInvite {
+			info.CalendarData = att.Data
+		} else {
+			info.Data = att.Data
+		}
+		attInfos = append(attInfos, info)
 	}
 
 	return daemonrpc.FetchEmailBodyResult{

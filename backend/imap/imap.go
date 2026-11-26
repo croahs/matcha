@@ -175,6 +175,10 @@ func toBackendAttachments(atts []fetcher.Attachment) []backend.Attachment {
 			IsSMIMESignature: a.IsSMIMESignature,
 			SMIMEVerified:    a.SMIMEVerified,
 			IsSMIMEEncrypted: a.IsSMIMEEncrypted,
+			IsPGPSignature:   a.IsPGPSignature,
+			PGPVerified:      a.PGPVerified,
+			IsPGPEncrypted:   a.IsPGPEncrypted,
+			IsCalendarInvite: a.IsCalendarInvite,
 		}
 	}
 	return result

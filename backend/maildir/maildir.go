@@ -10,7 +10,6 @@ package maildir
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -24,9 +23,9 @@ import (
 
 	emaildir "github.com/emersion/go-maildir"
 	"github.com/emersion/go-message"
-	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/floatpane/matcha/backend"
+	"github.com/floatpane/matcha/backend/rawmime"
 	"github.com/floatpane/matcha/config"
 )
 
@@ -253,7 +252,7 @@ func (p *Provider) FetchEmailBody(_ context.Context, folder string, uid uint32) 
 	}
 	defer rc.Close() //nolint:errcheck
 
-	return parseMessageBody(rc)
+	return rawmime.Parse(rc)
 }
 
 // FetchAttachment returns the raw bytes of an attachment part.
@@ -268,7 +267,7 @@ func (p *Provider) FetchAttachment(_ context.Context, folder string, uid uint32,
 	}
 	defer rc.Close() //nolint:errcheck
 
-	return findAttachmentData(rc, partID)
+	return rawmime.Part(rc, partID)
 }
 
 // FetchRawMessage returns the full raw RFC822 message bytes.
@@ -602,99 +601,6 @@ func messageIDList(value string) []string {
 		return strings.Fields(value)
 	}
 	return matches
-}
-
-// parseMessageBody extracts the body text and attachments from a raw message.
-// Mirrors the POP3 backend's logic since the on-wire representation is the
-// same RFC822 stream.
-func parseMessageBody(r io.Reader) (string, string, []backend.Attachment, error) {
-	mr, err := gomail.CreateReader(r)
-	if err != nil {
-		body, rerr := io.ReadAll(r)
-		if rerr != nil {
-			return "", "", nil, rerr
-		}
-		return string(body), "", nil, nil
-	}
-
-	var bodyText string
-	var htmlBody string
-	var attachments []backend.Attachment
-	partIdx := 0
-
-	for {
-		part, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			break
-		}
-		partIdx++
-
-		contentType, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		disposition, dParams, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
-
-		data, readErr := io.ReadAll(part.Body)
-		if readErr != nil {
-			continue
-		}
-
-		switch {
-		case disposition == "attachment" || (disposition == "inline" && !strings.HasPrefix(contentType, "text/")):
-			filename := dParams["filename"]
-			if filename == "" {
-				_, cp, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-				filename = cp["name"]
-			}
-			att := backend.Attachment{
-				Filename: filename,
-				PartID:   fmt.Sprintf("%d", partIdx),
-				Data:     data,
-				MIMEType: contentType,
-				Inline:   disposition == "inline",
-			}
-			if cid := part.Header.Get("Content-ID"); cid != "" {
-				att.ContentID = strings.Trim(cid, "<>")
-			}
-			attachments = append(attachments, att)
-		case contentType == "text/html":
-			htmlBody = string(data)
-		case contentType == "text/plain" && bodyText == "":
-			bodyText = string(data)
-		}
-	}
-
-	if htmlBody != "" {
-		return htmlBody, "text/html", attachments, nil
-	}
-	return bodyText, "text/plain", attachments, nil
-}
-
-// findAttachmentData walks a raw message to find attachment data by partID.
-func findAttachmentData(r io.Reader, targetPartID string) ([]byte, error) {
-	mr, err := gomail.CreateReader(r)
-	if err != nil {
-		return nil, fmt.Errorf("not a multipart message")
-	}
-
-	partIdx := 0
-	for {
-		part, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			break
-		}
-		partIdx++
-
-		if fmt.Sprintf("%d", partIdx) == targetPartID {
-			return io.ReadAll(part.Body)
-		}
-	}
-
-	return nil, fmt.Errorf("maildir: attachment part %s not found", targetPartID)
 }
 
 // Verify interface compliance at compile time.

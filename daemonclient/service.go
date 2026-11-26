@@ -409,12 +409,20 @@ func (s *daemonService) FetchEmailBody(accountID, folder string, uid uint32) (st
 
 	var attachments []backend.Attachment
 	for _, a := range result.Attachments {
-		attachments = append(attachments, backend.Attachment{
-			Filename: a.Filename,
-			PartID:   a.PartID,
-			Encoding: a.Encoding,
-			MIMEType: a.MIMEType,
-		})
+		att := backend.Attachment{
+			Filename:         a.Filename,
+			PartID:           a.PartID,
+			Encoding:         a.Encoding,
+			MIMEType:         a.MIMEType,
+			ContentID:        a.ContentID,
+			Inline:           a.Inline,
+			Data:             a.Data,
+			IsCalendarInvite: a.IsCalendarInvite,
+		}
+		if a.IsCalendarInvite && len(a.CalendarData) > 0 {
+			att.Data = a.CalendarData
+		}
+		attachments = append(attachments, att)
 	}
 	return result.Body, result.BodyMIMEType, attachments, nil
 }

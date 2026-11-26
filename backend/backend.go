@@ -107,6 +107,7 @@ type Attachment struct {
 	IsPGPSignature   bool
 	PGPVerified      bool
 	IsPGPEncrypted   bool
+	IsCalendarInvite bool // a text/calendar part or .ics file; Data holds it
 }
 
 // SearchQuery is the parsed form of a user query string.

@@ -83,6 +83,7 @@ func backendAttachmentsToFetcher(in []backend.Attachment) []Attachment {
 			IsPGPSignature:   a.IsPGPSignature,
 			PGPVerified:      a.PGPVerified,
 			IsPGPEncrypted:   a.IsPGPEncrypted,
+			IsCalendarInvite: a.IsCalendarInvite,
 		}
 	}
 	return out

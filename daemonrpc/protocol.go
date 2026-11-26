@@ -122,6 +122,9 @@ type AttachmentInfo struct {
 	PartID           string `json:"part_id"`
 	Encoding         string `json:"encoding"`
 	MIMEType         string `json:"mime_type"`
+	ContentID        string `json:"content_id,omitempty"`
+	Inline           bool   `json:"inline,omitempty"`
+	Data             []byte `json:"data,omitempty"`
 	IsCalendarInvite bool   `json:"is_calendar_invite,omitempty"`
 	CalendarData     []byte `json:"calendar_data,omitempty"`
 }
