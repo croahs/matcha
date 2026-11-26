@@ -67,6 +67,28 @@ func backendEmailsToFetcher(in []backend.Email) []Email {
 	return out
 }
 
+// fetcherEmailsToBackend converts listed emails (no bodies or attachments)
+// back to the backend form.
+func fetcherEmailsToBackend(in []Email) []backend.Email {
+	out := make([]backend.Email, len(in))
+	for i, e := range in {
+		out[i] = backend.Email{
+			UID:        e.UID,
+			From:       e.From,
+			To:         e.To,
+			ReplyTo:    e.ReplyTo,
+			Subject:    e.Subject,
+			Date:       e.Date,
+			IsRead:     e.IsRead,
+			MessageID:  e.MessageID,
+			InReplyTo:  e.InReplyTo,
+			References: e.References,
+			AccountID:  e.AccountID,
+		}
+	}
+	return out
+}
+
 func backendAttachmentsToFetcher(in []backend.Attachment) []Attachment {
 	out := make([]Attachment, len(in))
 	for i, a := range in {

@@ -2,12 +2,14 @@ package fetcher
 
 import (
 	"cmp"
+	"context"
 	"log"
 	"slices"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/floatpane/matcha/backend"
 	"github.com/floatpane/matcha/config"
 )
 
@@ -32,6 +34,11 @@ var syncNow = time.Now
 //
 // The result is also written to the folder's email cache and sync state.
 func SyncFolderEmails(account *config.Account, folder string) ([]Email, error) {
+	if hasBackendProvider(account) && folder != FolderStarred {
+		if emails, ok, err := syncBackendDelta(account, folder); ok {
+			return emails, err
+		}
+	}
 	if hasBackendProvider(account) || flaggedView(account, folder) {
 		emails, err := FetchFolderEmails(account, folder, 0, 0)
 		if err != nil {
@@ -69,6 +76,56 @@ func SyncFolderEmails(account *config.Account, folder string) ([]Email, error) {
 		log.Printf("sync: could not save sync state of %s: %v", folder, err)
 	}
 	return emails, nil
+}
+
+// syncBackendDelta syncs a folder of a backend with delta sync (Graph),
+// fetching only what changed since the stored delta link. ok is false when
+// the backend has no delta sync. Like the IMAP sync, it lists the folder in
+// full once a day, which repairs a cache another writer cut short.
+func syncBackendDelta(account *config.Account, folder string) (emails []Email, ok bool, err error) {
+	p, err := newBackendProvider(account)
+	if err != nil {
+		return nil, true, err
+	}
+	defer p.Close() //nolint:errcheck
+	ds, ok := p.(backend.DeltaSyncer)
+	if !ok {
+		return nil, false, nil
+	}
+
+	prev, hasPrev := config.LoadFolderSyncState(folder, account.ID)
+	now := syncNow()
+	link := prev.DeltaLink
+	var known []Email
+	if !hasPrev || now.Sub(prev.FullAt) >= fullSyncInterval {
+		link = ""
+	} else if link != "" {
+		cached, _ := config.LoadFolderEmailCache(folder)
+		for _, e := range FromCachedEmails(cached) {
+			if e.AccountID == account.ID {
+				known = append(known, e)
+			}
+		}
+	}
+
+	got, next, full, err := ds.SyncFolder(context.Background(), folder, fetcherEmailsToBackend(known), link)
+	if err != nil {
+		return nil, true, err
+	}
+	emails = backendEmailsToFetcher(got)
+	state := config.FolderSyncState{DeltaLink: next, FullAt: prev.FullAt}
+	if full {
+		state.FullAt = now
+	}
+	// The list is written before the state, as for IMAP.
+	if err := config.ReplaceAccountFolderEmails(folder, account.ID, ToCachedEmails(emails)); err != nil {
+		log.Printf("sync: could not cache %s: %v", folder, err)
+		return emails, true, nil
+	}
+	if err := config.SaveFolderSyncState(folder, account.ID, state); err != nil {
+		log.Printf("sync: could not save sync state of %s: %v", folder, err)
+	}
+	return emails, true, nil
 }
 
 func syncIMAPFolder(account *config.Account, mailbox string, known []Email, prev config.FolderSyncState, hasPrev bool) ([]Email, config.FolderSyncState, error) {

@@ -149,3 +149,24 @@ func TestGraphStarredUsesFlagFilter(t *testing.T) {
 		t.Fatal("IMAP dialed")
 	}
 }
+
+func TestGraphSyncStoresAndUsesDeltaLink(t *testing.T) {
+	acct, _ := graphTrapAccount(t)
+	f := startFakeGraph(t)
+	if _, err := SyncFolderEmails(acct, "INBOX"); err != nil {
+		t.Fatal(err)
+	}
+	st, ok := config.LoadFolderSyncState("INBOX", acct.ID)
+	if !ok || !strings.HasSuffix(st.DeltaLink, "$deltatoken=1") || st.FullAt.IsZero() {
+		t.Fatalf("sync state = %+v, %v", st, ok)
+	}
+	before := len(f.seen())
+	emails, err := SyncFolderEmails(acct, "INBOX")
+	if err != nil || len(emails) != 1 {
+		t.Fatalf("second sync: %v, %v", emails, err)
+	}
+	reqs := f.seen()[before:]
+	if len(reqs) != 1 || !strings.Contains(reqs[0], "/messages/delta?") || !strings.Contains(reqs[0], "deltatoken=1") {
+		t.Fatalf("second sync requests = %v, want one delta round", reqs)
+	}
+}

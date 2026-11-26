@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// FolderSyncState is what an incremental IMAP sync of one account's folder
+// FolderSyncState is what an incremental sync of one account's folder
 // remembers between runs. It lives beside the folder's email cache, in its
 // own small file, so the many writers of the email list never touch it.
 type FolderSyncState struct {
@@ -19,6 +19,8 @@ type FolderSyncState struct {
 	Skipped []uint32 `json:"skipped,omitempty"`
 	// FullAt is when the folder was last fetched in full.
 	FullAt time.Time `json:"full_at"`
+	// DeltaLink is where a backend with delta sync (Graph) continues.
+	DeltaLink string `json:"delta_link,omitempty"`
 }
 
 func folderSyncFile(folderName string) (string, error) {

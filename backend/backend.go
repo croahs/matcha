@@ -70,6 +70,16 @@ type Notifier interface {
 	Watch(ctx context.Context, folder string) (<-chan NotifyEvent, func(), error)
 }
 
+// DeltaSyncer is implemented by backends that can list only what changed in
+// a folder since the previous sync (Microsoft Graph's delta query).
+type DeltaSyncer interface {
+	// SyncFolder brings known, the folder's cached emails, up to date with
+	// the changes since state and returns the folder's emails and the state
+	// for the next sync. An empty state, or one the server no longer
+	// accepts, lists the folder in full; full reports that it did.
+	SyncFolder(ctx context.Context, folder string, known []Email, state string) (emails []Email, next string, full bool, err error)
+}
+
 // CapabilityProvider optionally reports what a backend can do.
 type CapabilityProvider interface {
 	Capabilities() Capabilities
