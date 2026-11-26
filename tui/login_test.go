@@ -19,7 +19,7 @@ func TestProtocolComboboxCycles(t *testing.T) {
 	}
 
 	right := tea.KeyPressMsg{Code: tea.KeyRight}
-	want := []string{"jmap", "pop3", "maildir", "imap"} // wraps around
+	want := []string{"jmap", "pop3", "maildir", "graph", "imap"} // wraps around
 	for _, w := range want {
 		model, _ := m.Update(right)
 		m = model.(*Login)
@@ -28,11 +28,11 @@ func TestProtocolComboboxCycles(t *testing.T) {
 		}
 	}
 
-	// Left cycles backwards, wrapping from imap to maildir.
+	// Left cycles backwards, wrapping from imap to graph.
 	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	m = model.(*Login)
-	if got := m.protocol(); got != "maildir" {
-		t.Fatalf("after left, protocol = %q, want maildir", got)
+	if got := m.protocol(); got != "graph" {
+		t.Fatalf("after left, protocol = %q, want graph", got)
 	}
 }
 
@@ -198,5 +198,35 @@ func TestLoginOAuthStatusWraps(t *testing.T) {
 	flat := strings.ReplaceAll(ansi.Strip(view), "\n", "")
 	if !strings.Contains(flat, url) {
 		t.Fatalf("authorization URL not fully shown:\n%s", ansi.Strip(view))
+	}
+}
+
+// Editing a graph account must save it as a graph account with OAuth2 and
+// the Outlook provider, although neither field is shown.
+func TestEditGraphAccountKeepsProtocolAndOAuth2(t *testing.T) {
+	m := NewLogin(true)
+	m.SetEditMode("acct", "graph", "outlook", "Me", "me@example.com", "", "", "", 0, "", 0, false, "", "", 0, false, "")
+	m.SetAuthMethod("oauth2")
+	creds, ok := m.submitForm()().(Credentials)
+	if !ok {
+		t.Fatal("submitForm did not return Credentials")
+	}
+	if creds.Protocol != "graph" || creds.AuthMethod != "oauth2" || creds.Provider != "outlook" {
+		t.Fatalf("credentials = protocol %q, auth %q, provider %q", creds.Protocol, creds.AuthMethod, creds.Provider)
+	}
+
+	// A new graph account, with the provider field never touched.
+	m = NewLogin(true)
+	m.inputs[inputProtocol].SetValue("graph")
+	m.inputs[inputAuthMethod].SetValue("password")
+	m.updateFlags()
+	creds = m.submitForm()().(Credentials)
+	if creds.AuthMethod != "oauth2" || creds.Provider != "outlook" {
+		t.Fatalf("new graph account: auth %q, provider %q", creds.AuthMethod, creds.Provider)
+	}
+	for _, f := range m.visibleFields() {
+		if f == inputPassword || f == inputProvider || f == inputIMAPServer {
+			t.Errorf("graph form shows field %d", f)
+		}
 	}
 }

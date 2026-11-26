@@ -16,11 +16,14 @@ const (
 	protocolJMAP    = "jmap"
 	protocolPOP3    = "pop3"
 	protocolMaildir = "maildir"
+	// protocolGraph is a Microsoft 365 mailbox over Microsoft Graph: always
+	// Outlook, always OAuth2, no IMAP or SMTP.
+	protocolGraph = "graph"
 )
 
 // loginProtocols are the selectable protocols shown in the protocol combobox,
 // in cycle order.
-var loginProtocols = []string{protocolIMAP, protocolJMAP, protocolPOP3, protocolMaildir}
+var loginProtocols = []string{protocolIMAP, protocolJMAP, protocolPOP3, protocolMaildir, protocolGraph}
 
 // Login holds the state for the login/add account form.
 type Login struct {
@@ -38,7 +41,7 @@ type Login struct {
 }
 
 const (
-	inputProtocol = iota // "imap", "jmap", or "pop3"
+	inputProtocol = iota // "imap", "jmap", "pop3", "maildir" or "graph"
 	inputProvider        // "gmail", "icloud", or "custom"
 	inputName
 	inputEmail
@@ -188,6 +191,9 @@ func (m *Login) visibleFields() []int {
 	case protocolMaildir:
 		// Maildir: local filesystem only — no auth, no network.
 		fields = append(fields, inputName, inputEmail, inputFetchEmail, inputSendAsEmail, inputCatchAll, inputMaildirPath)
+	case protocolGraph:
+		// Graph: provider and auth are fixed (Outlook, OAuth2).
+		fields = append(fields, inputName, inputEmail, inputSendAsEmail)
 	default:
 		// IMAP (default): existing flow
 		fields = append(fields, inputProvider, inputName, inputEmail, inputFetchEmail, inputSendAsEmail, inputCatchAll)
@@ -320,9 +326,10 @@ func (m *Login) updateFlags() {
 	// OAuth2 only exists for IMAP Gmail/Outlook. A stale "oauth2" left in the
 	// auth field after switching provider or protocol must not hide the
 	// password field (or submit an OAuth2 account for a custom server).
-	m.useOAuth2 = m.protocol() == protocolIMAP &&
-		(provider == "gmail" || provider == "outlook") &&
-		authMethod == "oauth2"
+	m.useOAuth2 = m.protocol() == protocolGraph ||
+		(m.protocol() == protocolIMAP &&
+			(provider == "gmail" || provider == "outlook") &&
+			authMethod == "oauth2")
 
 	if m.protocol() == protocolJMAP && (authMethod == "token" || authMethod == "") {
 		m.inputs[inputPassword].Placeholder = "API Token"
@@ -368,11 +375,18 @@ func (m *Login) submitForm() func() tea.Msg {
 
 	insecure := m.inputs[inputInsecure].Value() == "true"
 	catchAll := m.inputs[inputCatchAll].Value() == "true"
+	provider := m.inputs[inputProvider].Value()
+	if proto == protocolGraph {
+		// The provider field is hidden for Graph; Outlook keeps the
+		// Exchange folder handling, and Graph only takes OAuth2.
+		provider = "outlook"
+		authMethod = "oauth2"
+	}
 
 	return func() tea.Msg {
 		return Credentials{
 			Protocol:     proto,
-			Provider:     m.inputs[inputProvider].Value(),
+			Provider:     provider,
 			Name:         m.inputs[inputName].Value(),
 			Host:         m.inputs[inputEmail].Value(),
 			FetchEmail:   m.inputs[inputFetchEmail].Value(),
@@ -477,6 +491,14 @@ func (m *Login) protocolFieldViews(proto string) []loginRow {
 			loginNote(listHeader.Render("Maildir Settings:")),
 			m.inputRow(inputMaildirPath),
 		)
+	case protocolGraph:
+		return []loginRow{
+			m.inputRow(inputName),
+			m.inputRow(inputEmail),
+			m.inputRow(inputSendAsEmail),
+			loginNote(""),
+			loginNote(accountEmailStyle.Render("Microsoft 365 over Graph — browser authorization will open after submit")),
+		}
 	default:
 		return m.imapFieldViews(common)
 	}
@@ -519,7 +541,7 @@ func (m *Login) imapFieldViews(common []loginRow) []loginRow {
 func (m *Login) tipText() string {
 	switch m.focusIndex {
 	case inputProtocol:
-		return "Use ←/→ to choose the protocol: imap (default), jmap, pop3, or maildir."
+		return "Use ←/→ to choose the protocol: imap (default), jmap, pop3, maildir, or graph (Microsoft 365)."
 	case inputProvider:
 		return "Enter your email provider (e.g., gmail, outlook, icloud) or 'custom'."
 	case inputName:

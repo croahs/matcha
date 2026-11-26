@@ -9,6 +9,15 @@ import (
 
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/floatpane/matcha/config"
+	"github.com/floatpane/matcha/internal/graphapi"
+)
+
+// Graph has no IDLE, and its change notifications need a public endpoint,
+// so Graph accounts poll the folder's newest message instead. Variables for
+// tests.
+var (
+	pollInterval = 60 * time.Second
+	pollFetch    = FetchMailboxEmails
 )
 
 // IdleUpdate is sent when IDLE detects a mailbox change.
@@ -35,6 +44,11 @@ type accountIdle struct {
 	notify  chan<- IdleUpdate
 	stop    chan struct{}
 	done    chan struct{}
+
+	// Polling state (Graph): the newest message seen so far.
+	polled     bool
+	newestUID  uint32
+	newestDate time.Time
 }
 
 // NewIdleWatcher creates a new IDLE watcher. Updates are sent to the notify channel.
@@ -47,10 +61,10 @@ func NewIdleWatcher(notify chan<- IdleUpdate) *IdleWatcher {
 
 // Watch starts (or restarts) an IDLE connection for the given account and folder.
 func (w *IdleWatcher) Watch(account *config.Account, folder string) {
-	// IDLE is an IMAP-only concept; non-IMAP backends (maildir, etc.) have
-	// no remote socket to keep open. Skip silently rather than spinning the
-	// reconnect loop forever.
-	if account == nil || (account.Protocol != "" && account.Protocol != "imap") {
+	// IDLE is an IMAP-only concept; other backends (maildir, etc.) have no
+	// remote socket to keep open. Skip silently rather than spinning the
+	// reconnect loop forever. Graph accounts are polled instead.
+	if account == nil || (account.Protocol != "" && account.Protocol != "imap" && account.Protocol != "graph") {
 		return
 	}
 	// Keep a private copy: callers pass &cfg.Accounts[i], and the UI edits
@@ -155,7 +169,12 @@ func (a *accountIdle) run() {
 
 	for {
 		start := time.Now()
-		err := a.idleOnce()
+		var err error
+		if a.account.Protocol == "graph" {
+			err = a.pollOnce()
+		} else {
+			err = a.idleOnce()
+		}
 		if err == nil {
 			// Clean exit (stop was closed)
 			return
@@ -175,7 +194,8 @@ func (a *accountIdle) run() {
 		}
 
 		// Don't retry on authentication errors — they won't resolve by retrying
-		if strings.Contains(err.Error(), "authentication error") || strings.Contains(err.Error(), "XOAUTH2 authentication failed") {
+		if strings.Contains(err.Error(), "authentication error") || strings.Contains(err.Error(), "XOAUTH2 authentication failed") ||
+			errors.Is(err, graphapi.ErrUnauthorized) {
 			log.Printf("IDLE stopped for account %s: %v", a.account.ID, err)
 			return
 		}
@@ -261,6 +281,40 @@ func (a *accountIdle) idleOnce() error {
 				return err
 			}
 			return idleCmd.Wait()
+		}
+	}
+}
+
+// pollOnce checks the folder's newest message every pollInterval until an
+// error or stop, and reports new mail: a message newer than the newest one
+// seen. Deleting, archiving or moving the newest message makes an older one
+// the newest, which is not reported. Returns nil if stopped cleanly.
+func (a *accountIdle) pollOnce() error {
+	for {
+		emails, err := pollFetch(a.account, a.folder, 1, 0)
+		if err != nil {
+			return err
+		}
+		if len(emails) > 0 {
+			e := emails[0]
+			isNew := a.polled && e.UID != a.newestUID && e.Date.After(a.newestDate)
+			if !a.polled || isNew {
+				a.newestUID, a.newestDate = e.UID, e.Date
+			}
+			if isNew {
+				select {
+				case a.notify <- IdleUpdate{AccountID: a.account.ID, FolderName: a.folder}:
+				case <-a.stop:
+					return nil
+				}
+			}
+		}
+		a.polled = true
+
+		select {
+		case <-a.stop:
+			return nil
+		case <-time.After(pollInterval):
 		}
 	}
 }

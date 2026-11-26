@@ -230,6 +230,11 @@ func (d *Daemon) ReloadConfig() error {
 	// Reinitialize providers for new/changed accounts.
 	d.initProviders()
 
+	// Watchers keep a copy of their account, so an account switched from
+	// IMAP to Graph (or removed) would keep dialing IMAP. Start them afresh.
+	d.idleWatcher.StopAll()
+	d.startIdleWatchers()
+
 	// Notify clients.
 	d.broadcastEvent(daemonrpc.EventConfigReloaded, nil)
 
@@ -424,19 +429,19 @@ func (d *Daemon) syncAllAccounts(ctx context.Context) {
 	}
 }
 
-// startIdleWatchers starts IMAP IDLE watchers for all accounts on INBOX.
+// startIdleWatchers starts new-mail watchers for all accounts on INBOX:
+// IMAP IDLE, or polling for Graph accounts.
 func (d *Daemon) startIdleWatchers() {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
 	for i := range d.config.Accounts {
 		acct := &d.config.Accounts[i]
-		// Only IMAP accounts support IDLE.
 		protocol := acct.Protocol
 		if protocol == "" {
 			protocol = "imap"
 		}
-		if protocol != "imap" {
+		if protocol != "imap" && protocol != "graph" {
 			continue
 		}
 		d.idleWatcher.Watch(acct, inboxFolder)
