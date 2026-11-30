@@ -215,14 +215,17 @@ func (m *Manager) HandleKeyBinding(msg tea.KeyPressMsg, current tea.Model, pendi
 	return nil
 }
 
-func (m *Manager) IsSearchOverlayOpen(current tea.Model) bool {
+// IsInboxTyping reports whether keys in the inbox are text input (search
+// overlay or list filter), so plugin keybindings must not fire.
+func (m *Manager) IsInboxTyping(current tea.Model) bool {
+	var inbox *tui.Inbox
 	switch v := current.(type) {
 	case *tui.Inbox:
-		return v.IsSearchOverlayOpen()
+		inbox = v
 	case *tui.FolderInbox:
-		return v.GetInbox().IsSearchOverlayOpen()
+		inbox = v.GetInbox()
 	}
-	return false
+	return inbox.IsSearchOverlayOpen() || inbox.IsFiltering()
 }
 
 func (m *Manager) SyncKeyBindings(current tea.Model) {

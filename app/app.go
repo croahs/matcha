@@ -832,8 +832,8 @@ func (m *Model) handlePluginKeyBinding(msg tea.KeyPressMsg) tea.Cmd {
 	return m.pluginBridge.HandleKeyBinding(msg, m.current, &m.pendingPrompt)
 }
 
-func (m *Model) isSearchOverlayOpen() bool {
-	return m.pluginBridge.IsSearchOverlayOpen(m.current)
+func (m *Model) isInboxTyping() bool {
+	return m.pluginBridge.IsInboxTyping(m.current)
 }
 
 func (m *Model) syncPluginKeyBindings() {
@@ -1519,7 +1519,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		if composer := getCurrentComposer(m.current); composer != nil && m.plugins != nil {
 			m.startComposerHooks(composer)
 		}
-		if m.plugins != nil && !m.isSearchOverlayOpen() {
+		if m.plugins != nil && !m.isInboxTyping() {
 			if bindingCmd := m.handlePluginKeyBinding(keyMsg); bindingCmd != nil {
 				cmds = append(cmds, bindingCmd)
 			}
