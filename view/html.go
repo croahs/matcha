@@ -534,6 +534,8 @@ type RenderedBody struct {
 	// AllowRemoteImages could not show.
 	RemoteImages       int
 	FailedRemoteImages []string
+	// Links lists the body's openable links in document order.
+	Links []Link
 }
 
 // HasImages reports whether the body contains rendered inline images.
@@ -651,6 +653,7 @@ func processBody(rawBody, mimeType string, inline map[string]string, h1Style, h2
 		if err != nil {
 			return nil, err
 		}
+		htmlBody = fallbackHTML
 	}
 
 	result = styleQuotedReplies(result)
@@ -659,6 +662,7 @@ func processBody(rawBody, mimeType string, inline map[string]string, h1Style, h2
 		images:             images,
 		RemoteImages:       remote.requested,
 		FailedRemoteImages: remote.failedURLs(),
+		Links:              extractLinks(htmlBody),
 	}, nil
 }
 

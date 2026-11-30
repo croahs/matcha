@@ -158,7 +158,7 @@ func (m *ReplySplitView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case kb.Global.Cancel, kb.Folder.FocusInbox, kb.Folder.FocusPreview:
 			m.focusComposer = true
 			return m, nil
-		case kb.Email.ToggleImages, m.emailView.loadRemoteImagesKey():
+		case kb.Email.ToggleImages, m.emailView.loadRemoteImagesKey(), kb.Email.OpenLink:
 			_, cmd := m.emailView.Update(msg)
 			return m, cmd
 		}

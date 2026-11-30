@@ -64,6 +64,7 @@ type EmailKeys struct {
 	ApplyPatch       string `json:"apply_patch"`
 	SendPatch        string `json:"send_patch"`
 	EditDraft        string `json:"edit_draft"`
+	OpenLink         string `json:"open_link"`
 }
 
 type ComposerKeys struct {
@@ -152,6 +153,7 @@ func ValidateKeybinds(kb KeybindsConfig) []string {
 			"apply_patch":        kb.Email.ApplyPatch,
 			"send_patch":         kb.Email.SendPatch,
 			"edit_draft":         kb.Email.EditDraft,
+			"open_link":          kb.Email.OpenLink,
 		},
 		"composer": {
 			"undo_send":       kb.Composer.UndoSend,

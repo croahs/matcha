@@ -412,6 +412,16 @@ type EmailOpenedInBrowserMsg struct {
 // a new set of commands, enabling multi-step palette flows.
 type OpenPaletteMsg struct {
 	Commands []PaletteCommand
+	// Placeholder and Verb, when set, replace the palette's default search
+	// placeholder and the "run" in its footer.
+	Placeholder string
+	Verb        string
+}
+
+// OpenLinkMsg asks the top-level model to open a link from an email: web
+// links in the system browser, mailto links in the composer.
+type OpenLinkMsg struct {
+	URL string
 }
 
 // GoToSaveFilePickerMsg signals navigation to the save file picker for

@@ -359,3 +359,46 @@ func TestFirstLayoutMakesRoomForTheRemoteImagesHint(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenLinkKeyListsLinksInPalette(t *testing.T) {
+	email := fetcher.Email{Body: `<a href="https://www.nrk.no/sport/x">Les saken</a> <a href="https://example.com/">https://example.com</a> <a href="mailto:a@b.no">Svar</a>`, BodyMIMEType: "text/html"}
+	ev := NewEmailView(email, 0, 80, 24, MailboxInbox, true)
+	if !ev.HasLinks() {
+		t.Fatal("HasLinks = false")
+	}
+	if !strings.Contains(ev.renderHelp(), "open link") {
+		t.Fatal("help bar does not offer open link")
+	}
+	_, cmd := ev.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	if cmd == nil {
+		t.Fatal("no command for o")
+	}
+	msg, ok := cmd().(OpenPaletteMsg)
+	if !ok {
+		t.Fatalf("got %T, want OpenPaletteMsg", cmd())
+	}
+	if msg.Verb != "open" || len(msg.Commands) != 3 {
+		t.Fatalf("palette = %+v", msg)
+	}
+	first := msg.Commands[0]
+	if first.Title != "Les saken" || first.Hint != "nrk.no" {
+		t.Fatalf("first = %q / %q", first.Title, first.Hint)
+	}
+	if bare := msg.Commands[1]; bare.Title != "example.com" || bare.Hint != "" {
+		t.Fatalf("bare link = %q / %q", bare.Title, bare.Hint)
+	}
+	if mail := msg.Commands[2]; mail.Title != "Svar" || mail.Hint != "email" {
+		t.Fatalf("mailto = %q / %q", mail.Title, mail.Hint)
+	}
+	if open, ok := first.Action().(OpenLinkMsg); !ok || open.URL != "https://www.nrk.no/sport/x" {
+		t.Fatalf("action = %#v", first.Action())
+	}
+}
+
+func TestOpenLinkWithoutLinksSaysSo(t *testing.T) {
+	ev := NewEmailView(fetcher.Email{Body: "no links here", BodyMIMEType: "text/plain"}, 0, 80, 24, MailboxInbox, true)
+	_, cmd := ev.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	if _, ok := cmd().(InfoNotifyMsg); !ok {
+		t.Fatalf("got %T, want InfoNotifyMsg", cmd())
+	}
+}

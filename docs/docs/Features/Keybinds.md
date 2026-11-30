@@ -44,7 +44,8 @@ Plain text, not encrypted. Edit with any text editor. Restart matcha to apply ch
     "rsvp_accept": "1",
     "rsvp_decline": "2",
     "rsvp_tentative": "3",
-    "focus_attachments": "tab"
+    "focus_attachments": "tab",
+    "open_link": "o"
   },
   "composer": {
     "external_editor": "ctrl+e",

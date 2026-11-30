@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -82,6 +83,7 @@ type EmailView struct {
 	pgpTrusted          bool
 	isPGPEncrypted      bool
 	imagePlacements     []view.ImagePlacement
+	links               []view.Link
 	pluginStatus        string
 	pluginKeyBindings   []PluginKeyBinding
 	hasCalendarInvite   bool
@@ -589,8 +591,78 @@ func (m *EmailView) handleEmailBodyKey(msg tea.KeyPressMsg) (bool, func() (tea.M
 			m.focusOnAttachments = true
 			return true, func() (tea.Model, tea.Cmd) { return m, nil }
 		}
+	case kb.Email.OpenLink:
+		cmd := m.openLinkPicker()
+		return true, func() (tea.Model, tea.Cmd) { return m, cmd }
 	}
 	return false, nil
+}
+
+// HasLinks reports whether the body has links that can be opened.
+func (m *EmailView) HasLinks() bool {
+	return len(m.links) > 0
+}
+
+// openLinkPicker lists the body's links in the command palette, where typing
+// filters them by text or address and enter opens the chosen one.
+func (m *EmailView) openLinkPicker() tea.Cmd {
+	if len(m.links) == 0 {
+		return func() tea.Msg { return InfoNotifyMsg{Message: "No links in this email", Duration: 2} }
+	}
+	commands := make([]PaletteCommand, len(m.links))
+	for i, link := range m.links {
+		commands[i] = linkCommand(link)
+	}
+	return func() tea.Msg {
+		return OpenPaletteMsg{Commands: commands, Placeholder: "Search links…", Verb: "open"}
+	}
+}
+
+// linkCommand shows a link as its text, with where it leads on the right.
+// Links whose text is their address show the address without its scheme.
+func linkCommand(link view.Link) PaletteCommand {
+	target := link.URL
+	u, err := url.Parse(link.URL)
+	hint := ""
+	address := link.URL
+	if err == nil {
+		switch strings.ToLower(u.Scheme) {
+		case "mailto":
+			address = u.Opaque
+			hint = "email"
+		default:
+			address = strings.TrimSuffix(u.Host+u.EscapedPath(), "/")
+			if u.RawQuery != "" {
+				address += "?" + u.RawQuery
+			}
+			hint = strings.TrimPrefix(u.Hostname(), "www.")
+		}
+	}
+	title := normalizeInboxRowText(link.Text)
+	if title == "" || sameAddress(title, link.URL) {
+		title = address
+		if hint != "email" {
+			hint = ""
+		}
+	}
+	return PaletteCommand{
+		Title:    title,
+		Hint:     hint,
+		Keywords: link.URL,
+		Action:   func() tea.Msg { return OpenLinkMsg{URL: target} },
+	}
+}
+
+// sameAddress reports whether a link's text just spells out its address.
+func sameAddress(text, address string) bool {
+	trim := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		for _, p := range []string{"https://", "http://", "mailto:", "www."} {
+			s = strings.TrimPrefix(s, p)
+		}
+		return strings.TrimSuffix(s, "/")
+	}
+	return trim(text) == trim(address)
 }
 
 // rsvpResponseFromKey maps an RSVP key to its calendar response string.
@@ -640,6 +712,7 @@ func (m *EmailView) regenerateBody() {
 	if m.isPatch {
 		if patchBody, ok := view.RenderPatchBody(m.email.Body, m.email.BodyMIMEType, m.email.Subject, m.email.From, width); ok {
 			m.imagePlacements = nil
+			m.links = nil
 			m.viewport.SetContent(wrapBodyToWidth(applyBodyTransform(patchBody, m.email), width) + "\n")
 			return
 		}
@@ -647,6 +720,7 @@ func (m *EmailView) regenerateBody() {
 	rendered := m.renderedBody()
 	m.renderedProtocol = view.ActiveImageProtocol()
 	m.remoteImageCount = rendered.RemoteImages
+	m.links = rendered.Links
 	wrapped := wrapBodyToWidth(applyBodyTransform(rendered.Text, m.email), width)
 	text, placements := rendered.Finalize(wrapped)
 	m.imagePlacements = placements
@@ -896,6 +970,9 @@ func (m *EmailView) renderHelp() string {
 			helpItem("", navArrowsLabel(), "scroll"),
 			helpItem("", joinKeys(kbKey(kb.Global.Cancel, "esc"), replySplitSwitchKey), "back to reply"),
 		)
+		if len(m.links) > 0 && kb.Email.OpenLink != "" {
+			helpText += helpSeparator + helpItem("", kb.Email.OpenLink, "open link").String()
+		}
 		if view.ImageProtocolSupported() {
 			helpText += helpSeparator + helpItem("", kbKey(kb.Email.ToggleImages, "i"), "toggle images").String()
 		}
@@ -924,6 +1001,10 @@ func (m *EmailView) renderHelp() string {
 		helpItem("", kbKey(kb.Email.Forward, "f"), "forward"),
 		helpItem("", kbKey(kb.Email.Delete, "d"), "delete"),
 	))
+	if len(m.links) > 0 && kb.Email.OpenLink != "" {
+		shortcuts.WriteString(helpSeparator)
+		shortcuts.WriteString(helpItem("\uf0c1", kb.Email.OpenLink, "open link").String())
+	}
 	if len(m.email.Attachments) > 0 {
 		shortcuts.WriteString(helpSeparator)
 		shortcuts.WriteString(helpItem("", kbKey(kb.Email.FocusAttachments, "tab"), "focus attachments").String())

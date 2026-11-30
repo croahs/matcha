@@ -2865,7 +2865,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		return m, nil
 
 	case tui.OpenPaletteMsg:
-		return m, m.palette.Open(msg.Commands, m.width, m.contentHeight())
+		return m, m.palette.OpenWith(msg, m.width, m.contentHeight())
+
+	case tui.OpenLinkMsg:
+		return m, m.openLink(msg.URL)
 
 	case tui.GoToSaveFilePickerMsg:
 		if runtime.GOOS == "darwin" {

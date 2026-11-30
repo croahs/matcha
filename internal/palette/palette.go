@@ -30,6 +30,13 @@ func (p *Palette) Open(commands []tui.PaletteCommand, width, height int) tea.Cmd
 	return p.Init()
 }
 
+// OpenWith opens the palette for the commands and labels of msg.
+func (p *Palette) OpenWith(msg tui.OpenPaletteMsg, width, height int) tea.Cmd {
+	cmd := p.Open(msg.Commands, width, height)
+	p.SetLabels(msg.Placeholder, msg.Verb)
+	return cmd
+}
+
 func (p *Palette) Close() {
 	p.open = false
 	p.CommandPalette = nil
@@ -140,6 +147,11 @@ func BuildCommands(current tea.Model, folderInbox *tui.FolderInbox, cfg *config.
 			tui.PaletteCommand{Title: "Delete email", Hint: kb.Email.Delete, Keywords: "trash remove", Action: KeyAction(kb.Email.Delete)},
 			tui.PaletteCommand{Title: "Toggle images", Hint: kb.Email.ToggleImages, Keywords: "pictures show hide", Action: KeyAction(kb.Email.ToggleImages)},
 		)
+		if v.HasLinks() && kb.Email.OpenLink != "" {
+			cmds = append(cmds,
+				tui.PaletteCommand{Title: "Open link…", Hint: kb.Email.OpenLink, Keywords: "url browser web href", Action: KeyAction(kb.Email.OpenLink)},
+			)
+		}
 		if v.OffersRemoteImages() {
 			cmds = append(cmds,
 				tui.PaletteCommand{Title: "Load remote images", Hint: loadRemoteImagesKey, Keywords: "remote content privacy tracking", Action: KeyAction(loadRemoteImagesKey)},

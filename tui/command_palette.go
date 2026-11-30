@@ -6,6 +6,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	overlay "github.com/floatpane/bubble-overlay"
 	"github.com/floatpane/matcha/theme"
 )
@@ -37,6 +38,7 @@ type CommandPalette struct {
 	top      int   // first visible row (index into filtered)
 	width    int
 	height   int
+	verb     string // the footer's name for enter ("run")
 }
 
 // NewCommandPalette builds a palette over the given commands sized to the
@@ -54,12 +56,25 @@ func NewCommandPalette(commands []PaletteCommand, width, height int) *CommandPal
 		all:    commands,
 		width:  width,
 		height: height,
+		verb:   "run",
 	}
 	p.filter()
 	return p
 }
 
 func (p *CommandPalette) Init() tea.Cmd { return textinput.Blink }
+
+// SetLabels replaces the search placeholder and the footer's name for what
+// enter does, for palettes that pick something other than a command. Empty
+// values keep the defaults.
+func (p *CommandPalette) SetLabels(placeholder, verb string) {
+	if placeholder != "" {
+		p.input.Placeholder = placeholder
+	}
+	if verb != "" {
+		p.verb = verb
+	}
+}
 
 // SetSize updates the dimensions used to center and size the overlay.
 func (p *CommandPalette) SetSize(width, height int) {
@@ -195,7 +210,7 @@ func (p *CommandPalette) content() (string, int) {
 	b.WriteString("\n")
 
 	if len(p.filtered) == 0 {
-		b.WriteString(lipgloss.NewStyle().Foreground(t.MutedText).Render("No matching commands"))
+		b.WriteString(lipgloss.NewStyle().Foreground(t.MutedText).Render("No matches"))
 	} else {
 		end := min(p.top+paletteMaxVisible, len(p.filtered))
 		for i := p.top; i < end; i++ {
@@ -207,7 +222,7 @@ func (p *CommandPalette) content() (string, int) {
 	}
 
 	b.WriteString("\n")
-	b.WriteString(lipgloss.NewStyle().Foreground(t.SubtleText).Render("↑/↓ navigate · enter run · esc close"))
+	b.WriteString(lipgloss.NewStyle().Foreground(t.SubtleText).Render("↑/↓ navigate · enter " + p.verb + " · esc close"))
 
 	return b.String(), lipgloss.Height(header)
 }
@@ -255,6 +270,11 @@ func (p *CommandPalette) renderRow(cmd PaletteCommand, selected bool, inner int)
 		titleStyle = lipgloss.NewStyle().Foreground(t.Accent).Bold(true)
 	}
 
+	room := inner - lipgloss.Width(prefix)
+	if cmd.Hint != "" {
+		room -= lipgloss.Width(cmd.Hint) + 2
+	}
+	title = ansi.Truncate(title, max(1, room), "…")
 	rendered := titleStyle.Render(prefix + title)
 	if cmd.Hint == "" {
 		return rendered
