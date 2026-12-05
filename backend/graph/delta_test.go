@@ -29,6 +29,9 @@ func TestDeltaSync(t *testing.T) {
 					map[string]any{"id": "gone", "@removed": map[string]string{"reason": "deleted"}},
 					map[string]any{"id": "a", "isRead": true}, // partial update
 					map[string]any{"id": "new", "subject": "new"},
+					map[string]any{"id": "new", "isRead": false}, // listed twice
+					map[string]any{"id": "moved", "subject": "moved"},
+					map[string]any{"id": "moved", "@removed": map[string]string{"reason": "changed"}},
 				},
 				"@odata.deltaLink": f.srv.URL + "/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=2",
 			})

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -72,7 +73,10 @@ func (p *Provider) applyDelta(ctx context.Context, link string, known []backend.
 	for _, e := range known {
 		cur[e.UID] = e
 	}
+	// fresh holds IDs new to the folder; a later item for the same ID wins,
+	// so a repeat is not fetched twice and a removal cancels an addition.
 	var fresh []string
+	isFresh := map[string]bool{}
 	var seen []string
 	next, err := p.api.EachPage(ctx, link, func(pg graphapi.Page) (bool, error) {
 		var items []json.RawMessage
@@ -91,13 +95,17 @@ func (p *Provider) applyDelta(ctx context.Context, link string, known []backend.
 			uid := idToUID(m.ID)
 			if m.Removed != nil {
 				delete(cur, uid)
+				isFresh[m.ID] = false
 				continue
 			}
 			seen = append(seen, m.ID)
 			if e, ok := cur[uid]; ok {
 				cur[uid] = mergeChanged(e, m, present)
 			} else {
-				fresh = append(fresh, m.ID)
+				if _, listed := isFresh[m.ID]; !listed {
+					fresh = append(fresh, m.ID)
+				}
+				isFresh[m.ID] = true
 			}
 		}
 		return true, nil
@@ -107,6 +115,7 @@ func (p *Provider) applyDelta(ctx context.Context, link string, known []backend.
 	}
 	rememberIDs(p.account.ID, seen)
 
+	fresh = slices.DeleteFunc(fresh, func(id string) bool { return !isFresh[id] })
 	added, err := p.fetchMessages(ctx, fresh)
 	if err != nil {
 		return nil, "", err
