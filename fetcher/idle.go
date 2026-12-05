@@ -71,6 +71,11 @@ func (w *IdleWatcher) Watch(account *config.Account, folder string) {
 	// that slice in place (deleting an account shifts it), which would
 	// silently re-point this watcher at another account.
 	acct := *account
+	// Graph's Starred view lists flagged mail, whose newest item changes when
+	// a message is flagged; polling it would report that as new mail.
+	if acct.Protocol == "graph" && folder == FolderStarred {
+		folder = "INBOX"
+	}
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -194,10 +199,14 @@ func (a *accountIdle) run() {
 		}
 
 		// Don't retry on authentication errors — they won't resolve by retrying
-		if strings.Contains(err.Error(), "authentication error") || strings.Contains(err.Error(), "XOAUTH2 authentication failed") ||
-			errors.Is(err, graphapi.ErrUnauthorized) {
+		if strings.Contains(err.Error(), "authentication error") || strings.Contains(err.Error(), "XOAUTH2 authentication failed") {
 			log.Printf("IDLE stopped for account %s: %v", a.account.ID, err)
 			return
+		}
+		// A rejected Graph token is fixed by signing in, from this or another
+		// process, so polling goes on at the slowest pace until it works.
+		if errors.Is(err, graphapi.ErrUnauthorized) {
+			backoff = maxBackoff
 		}
 
 		log.Printf("IDLE error for account %s: %v (reconnecting in %v)", a.account.ID, err, backoff)

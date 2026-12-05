@@ -118,9 +118,13 @@ func TestGraphPollReportsOnlyNewerMail(t *testing.T) {
 	}
 }
 
-func TestGraphPollStopsOnAuthFailure(t *testing.T) {
+func TestGraphPollBacksOffOnAuthFailure(t *testing.T) {
+	var polls atomic.Int32
 	pollScript(t, []func() ([]Email, error){
-		func() ([]Email, error) { return nil, fmt.Errorf("wrapped: %w", graphapi.ErrUnauthorized) },
+		func() ([]Email, error) {
+			polls.Add(1)
+			return nil, fmt.Errorf("wrapped: %w", graphapi.ErrUnauthorized)
+		},
 	})
 	w := NewIdleWatcher(make(chan IdleUpdate))
 	w.Watch(&config.Account{ID: "g", Protocol: "graph"}, "INBOX")
@@ -129,7 +133,28 @@ func TestGraphPollStopsOnAuthFailure(t *testing.T) {
 	w.mu.Unlock()
 	select {
 	case <-a.done:
-	case <-time.After(time.Second):
-		t.Fatal("polling kept retrying a rejected token")
+		t.Fatal("polling stopped for good on a rejected token; a later sign-in could not revive it")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if n := polls.Load(); n != 1 {
+		t.Errorf("polled %d times in 300ms, want 1 (slowest backoff)", n)
+	}
+	if err := w.StopAllAndWaitTimeout(time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGraphStarredPollsInbox(t *testing.T) {
+	pollScript(t, []func() ([]Email, error){newest(1, 10)})
+	w := NewIdleWatcher(make(chan IdleUpdate))
+	w.Watch(&config.Account{ID: "g", Protocol: "graph"}, FolderStarred)
+	w.mu.Lock()
+	folder := w.watchers["g"].folder
+	w.mu.Unlock()
+	if folder != "INBOX" {
+		t.Errorf("Starred watch polls %q, want INBOX", folder)
+	}
+	if err := w.StopAllAndWaitTimeout(time.Second); err != nil {
+		t.Fatal(err)
 	}
 }

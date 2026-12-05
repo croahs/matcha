@@ -417,6 +417,11 @@ func (d *Daemon) syncAllAccounts(ctx context.Context) {
 				newCount++
 			}
 		}
+		// No UID in common with a cache that had mail means the folder was
+		// renumbered (an account moved from IMAP to Graph), not new mail.
+		if len(oldUIDs) > 0 && newCount == len(emails) {
+			newCount = 0
+		}
 
 		// Send desktop notification if TUI not connected.
 		noClients := len(d.server.Clients()) == 0
