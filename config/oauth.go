@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,10 +61,24 @@ func OAuthScriptPath() (string, error) {
 	return scriptPath, nil
 }
 
+// ErrSignInRequired means the stored OAuth2 grant cannot give a token (none
+// stored, refresh token revoked or expired, or granted for another provider)
+// and the account must be authorized again.
+var ErrSignInRequired = errors.New("oauth2: sign-in required")
+
+// exitSignIn is the helper script's exit code for ErrSignInRequired.
+const exitSignIn = 3
+
 // GetOAuth2Token retrieves a fresh OAuth2 access token for the account by
 // invoking the Python helper script. The script handles token refresh
 // automatically. The subprocess is killed after 30 seconds to prevent hangs.
 func GetOAuth2Token(email string) (string, error) {
+	return GetOAuth2TokenFor(email, "", false)
+}
+
+// GetOAuth2TokenFor is GetOAuth2Token for tokens granted for provider (any
+// provider when empty). force refreshes a token the server already rejected.
+func GetOAuth2TokenFor(email, provider string, force bool) (string, error) {
 	script, err := OAuthScriptPath()
 	if err != nil {
 		return "", err
@@ -72,13 +87,24 @@ func GetOAuth2Token(email string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "python3", script, "token", email)
+	args := []string{script, "token", email}
+	if provider != "" {
+		args = append(args, "--provider", provider)
+	}
+	if force {
+		args = append(args, "--force")
+	}
+	cmd := exec.CommandContext(ctx, "python3", args...)
 
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 
 	out, err := cmd.Output()
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == exitSignIn {
+			err = fmt.Errorf("%w: %w", ErrSignInRequired, err)
+		}
 		if stderrBuf.Len() > 0 {
 			return "", fmt.Errorf("oauth2 token retrieval failed: %w: %s", err, strings.TrimSpace(stderrBuf.String()))
 		}

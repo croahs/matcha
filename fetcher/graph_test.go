@@ -33,7 +33,7 @@ func startFakeGraph(t *testing.T) *fakeGraph {
 	t.Cleanup(srv.Close)
 	oldBase, oldToken := graphapi.BaseURL, graphapi.TokenFunc
 	graphapi.BaseURL = srv.URL + "/v1.0"
-	graphapi.TokenFunc = func(string) (string, error) { return "tok", nil }
+	graphapi.TokenFunc = func(string, bool) (string, error) { return "tok", nil }
 	graphapi.ResetTokens()
 	t.Cleanup(func() {
 		graphapi.BaseURL, graphapi.TokenFunc = oldBase, oldToken

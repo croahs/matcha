@@ -443,19 +443,36 @@ def do_auth(email, provider, client_id, client_secret):
     print(tokens["access_token"])
 
 
-def do_token(email):
-    """Get a fresh access token, refreshing if needed."""
+# Exit code for "the stored grant cannot give this token; sign in again".
+EXIT_SIGN_IN = 3
+
+
+def do_token(email, provider=None, force=False):
+    """Get a fresh access token, refreshing if needed.
+
+    provider, when given, must match the provider the tokens were granted
+    for: an Outlook IMAP token is no use to Graph. force refreshes even a
+    token that has not expired, for one the server already rejected.
+    """
     tokens = load_tokens(email)
     if tokens is None:
         print("No tokens found. Run 'auth' first.", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(EXIT_SIGN_IN)
+    if provider and tokens.get("provider", "gmail") != provider:
+        print(
+            f"Tokens were granted for {tokens.get('provider', 'gmail')}, not {provider}. "
+            f"Run 'auth {email} --provider {provider}'.",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_SIGN_IN)
 
     # Check if token is expired (with 5 minute buffer)
-    if time.time() >= tokens.get("expires_at", 0) - 300:
+    if force or time.time() >= tokens.get("expires_at", 0) - 300:
+        stale = tokens["access_token"]
         with token_lock(email):
             # Another process may have refreshed while this one waited.
             tokens = load_tokens(email)
-            if time.time() >= tokens.get("expires_at", 0) - 300:
+            if (force and tokens["access_token"] == stale) or time.time() >= tokens.get("expires_at", 0) - 300:
                 tokens = refresh_tokens(email, tokens)
 
     print(tokens["access_token"])
@@ -472,7 +489,7 @@ def refresh_tokens(email, tokens):
     refresh_token = tokens.get("refresh_token")
     if not refresh_token:
         print("No refresh token available. Run 'auth' again.", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(EXIT_SIGN_IN)
 
     try:
         new_tokens = refresh_access_token(
@@ -480,7 +497,8 @@ def refresh_tokens(email, tokens):
         )
     except urllib.error.HTTPError as e:
         print(f"Token refresh failed: {e}", file=sys.stderr)
-        sys.exit(1)
+        # 400/401 mean the refresh token was revoked or expired.
+        sys.exit(EXIT_SIGN_IN if e.code in (400, 401) else 1)
 
     tokens["access_token"] = new_tokens["access_token"]
     tokens["expires_at"] = int(time.time()) + new_tokens.get("expires_in", 3600)
@@ -539,6 +557,14 @@ def main():
     # token command
     token_parser = subparsers.add_parser("token", help="Get a fresh access token")
     token_parser.add_argument("email", help="Email address")
+    token_parser.add_argument(
+        "--provider",
+        choices=["gmail", "outlook", "outlook-graph"],
+        help="Fail unless the tokens were granted for this provider",
+    )
+    token_parser.add_argument(
+        "--force", action="store_true", help="Refresh even an unexpired token"
+    )
 
     # revoke command
     revoke_parser = subparsers.add_parser("revoke", help="Revoke stored tokens")
@@ -585,7 +611,7 @@ def main():
         do_auth(args.email, provider, client_id, client_secret)
 
     elif args.command == "token":
-        do_token(args.email)
+        do_token(args.email, args.provider, args.force)
 
     elif args.command == "revoke":
         do_revoke(args.email)

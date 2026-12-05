@@ -24,7 +24,7 @@ func fakeGraph(t *testing.T, h http.HandlerFunc) (*httptest.Server, *atomic.Int3
 	t.Cleanup(func() { BaseURL, TokenFunc = oldBase, oldToken })
 	BaseURL = srv.URL + "/v1.0"
 	var fetches atomic.Int32
-	TokenFunc = func(string) (string, error) {
+	TokenFunc = func(string, bool) (string, error) {
 		n := fetches.Add(1)
 		return fmt.Sprintf("tok%d", n), nil
 	}

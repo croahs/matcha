@@ -37,7 +37,7 @@ func newFake(t *testing.T) *fake {
 	t.Cleanup(f.srv.Close)
 	oldBase, oldToken := graphapi.BaseURL, graphapi.TokenFunc
 	graphapi.BaseURL = f.srv.URL + "/v1.0"
-	graphapi.TokenFunc = func(string) (string, error) { return "tok", nil }
+	graphapi.TokenFunc = func(string, bool) (string, error) { return "tok", nil }
 	graphapi.ResetTokens()
 	resetState()
 	t.Cleanup(func() {
@@ -332,7 +332,7 @@ func TestUnknownUIDResolvesThroughScanAndPersists(t *testing.T) {
 	if mimeType != "text/html" || !strings.Contains(body, "<p>Hello</p>") {
 		t.Errorf("body = %q (%s)", body, mimeType)
 	}
-	if len(atts) != 1 || atts[0].Filename != "a.pdf" || string(atts[0].Data) != "%PDF-" {
+	if len(atts) != 1 || atts[0].Filename != "a.pdf" || atts[0].PartID != "2" || atts[0].Data != nil {
 		t.Errorf("attachments = %+v", atts)
 	}
 	scans := f.count("GET /me/mailFolders/inbox/messages")

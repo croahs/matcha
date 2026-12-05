@@ -23,8 +23,10 @@ import (
 
 // Swappable for tests.
 var (
-	BaseURL    = "https://graph.microsoft.com/v1.0"
-	TokenFunc  = config.GetOAuth2Token
+	BaseURL   = "https://graph.microsoft.com/v1.0"
+	TokenFunc = func(email string, force bool) (string, error) {
+		return config.GetOAuth2TokenFor(email, "outlook-graph", force)
+	}
 	HTTPClient = httpclient.New(httpclient.GraphRequestTimeout)
 )
 
@@ -46,6 +48,11 @@ const (
 
 	// maxRetries bounds retries of a throttled (429/503/504) request.
 	maxRetries = 3
+
+	// batchRetries bounds rounds of a $batch. Exchange runs about four
+	// requests of a mailbox at once and throttles the rest of a 20-request
+	// batch, so a bulk action needs more rounds than one request does.
+	batchRetries = 8
 
 	// maxBatch is the most requests one JSON $batch call may carry.
 	maxBatch = 20
@@ -132,7 +139,10 @@ func (c *Client) token(fresh bool) (string, error) {
 	if t, ok := tokens[c.email]; ok && !fresh && time.Since(t.fetched) < tokenTTL {
 		return t.token, nil
 	}
-	tok, err := TokenFunc(c.email)
+	tok, err := TokenFunc(c.email, fresh)
+	if errors.Is(err, config.ErrSignInRequired) {
+		return "", fmt.Errorf("%w (%v); run `matcha oauth auth %s --provider outlook-graph`", ErrUnauthorized, err, c.email)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -181,6 +191,16 @@ func retryDelay(h http.Header, attempt int) time.Duration {
 		}
 	}
 	return time.Second << attempt
+}
+
+// retryable reports whether a request that got status may be sent again.
+// A 503 or 504 can come after Graph acted on the request, so a POST (a
+// sendMail could go out twice) is only sent again after a 429.
+func retryable(method string, status int) bool {
+	if method == http.MethodPost {
+		return status == http.StatusTooManyRequests
+	}
+	return throttled(status)
 }
 
 func throttled(status int) bool {
@@ -253,7 +273,7 @@ func (c *Client) Do(ctx context.Context, method, target string, body []byte, con
 			continue
 		case resp.StatusCode == http.StatusUnauthorized:
 			return nil, fmt.Errorf("%w (%v); run `matcha oauth auth %s --provider outlook-graph`", ErrUnauthorized, parseError(resp.StatusCode, data), c.email)
-		case throttled(resp.StatusCode) && attempt < maxRetries:
+		case retryable(method, resp.StatusCode) && attempt < maxRetries:
 			if err := sleep(ctx, retryDelay(resp.Header, attempt)); err != nil {
 				return nil, err
 			}
@@ -348,7 +368,7 @@ func (r BatchResponse) Err() error {
 
 // Batch sends requests through POST /$batch, 20 per call, and returns the
 // responses by request ID. Requests Graph throttles inside a batch are sent
-// again after their Retry-After, at most maxRetries times; their last
+// again after their Retry-After, at most batchRetries times; their last
 // response is returned either way.
 func (c *Client) Batch(ctx context.Context, reqs []BatchRequest) (map[string]BatchResponse, error) {
 	out := make(map[string]BatchResponse, len(reqs))
@@ -379,7 +399,7 @@ func (c *Client) Batch(ctx context.Context, reqs []BatchRequest) (map[string]Bat
 			}
 			for _, r := range resp.Responses {
 				out[r.ID] = r
-				if throttled(r.Status) && attempt < maxRetries {
+				if throttled(r.Status) && attempt < batchRetries {
 					retry = append(retry, byID[r.ID])
 					h := http.Header{}
 					h.Set("Retry-After", r.Headers["Retry-After"])

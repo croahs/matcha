@@ -57,7 +57,7 @@ func TestGraphSendsThroughSendMail(t *testing.T) {
 	oldBase, oldToken := graphapi.BaseURL, graphapi.TokenFunc
 	defer func() { graphapi.BaseURL, graphapi.TokenFunc = oldBase, oldToken }()
 	graphapi.BaseURL = srv.URL + "/v1.0"
-	graphapi.TokenFunc = func(string) (string, error) { return "tok", nil }
+	graphapi.TokenFunc = func(string, bool) (string, error) { return "tok", nil }
 	graphapi.ResetTokens()
 
 	acct := &config.Account{
