@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -70,26 +72,29 @@ func merge(ids map[uint32]string, uid uint32, id string) bool {
 	return false
 }
 
-func readIDsFile(path string) (map[uint32]string, time.Time) {
+func readIDsFile(path string) (map[uint32]string, time.Time, error) {
 	out := map[uint32]string{}
 	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, time.Time{}, nil
+	}
 	if err != nil {
-		return out, time.Time{}
+		return nil, time.Time{}, err
 	}
 	data, err := config.SecureReadFile(path)
 	if err != nil {
-		return out, info.ModTime()
+		return nil, time.Time{}, err
 	}
 	var raw map[string]string
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return out, info.ModTime()
+		return nil, time.Time{}, fmt.Errorf("%s: %w", path, err)
 	}
 	for k, v := range raw {
 		if uid, err := strconv.ParseUint(k, 10, 32); err == nil {
 			out[uint32(uid)] = v
 		}
 	}
-	return out, info.ModTime()
+	return out, info.ModTime(), nil
 }
 
 // account returns the account's map, reading the file when it changed
@@ -108,7 +113,11 @@ func account(accountID string) *accountIDs {
 	if err != nil || info.ModTime().Equal(a.modTime) {
 		return a
 	}
-	disk, mod := readIDsFile(path)
+	disk, mod, err := readIDsFile(path)
+	if err != nil {
+		log.Printf("graph: could not read message IDs: %v", err)
+		return a
+	}
 	for uid, id := range disk {
 		if id == "" {
 			a.ids[uid] = ""
@@ -159,7 +168,12 @@ func saveIDs(accountID string, a *accountIDs, added map[uint32]string) error {
 	}
 	defer unlock()
 
-	disk, _ := readIDsFile(path)
+	// A map that cannot be read is never replaced: it holds the other
+	// process's IDs and the marks that keep colliding UIDs from being acted on.
+	disk, _, err := readIDsFile(path)
+	if err != nil {
+		return err
+	}
 	for uid, id := range added {
 		if id == "" {
 			disk[uid] = ""
