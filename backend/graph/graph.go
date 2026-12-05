@@ -301,13 +301,22 @@ func (p *Provider) FetchRawMessage(ctx context.Context, folder string, uid uint3
 }
 
 // FetchEmailBody parses the MIME source, which also carries calendar
-// invitations that Graph's JSON body leaves out.
+// invitations that Graph's JSON body leaves out. Like IMAP, it keeps the
+// data of the parts the body view shows and leaves file attachments to
+// FetchAttachment, so a large one is not copied over the daemon RPC on
+// every open.
 func (p *Provider) FetchEmailBody(ctx context.Context, folder string, uid uint32) (string, string, []backend.Attachment, error) {
 	raw, err := p.FetchRawMessage(ctx, folder, uid)
 	if err != nil {
 		return "", "", nil, err
 	}
-	return rawmime.Parse(bytes.NewReader(raw))
+	text, html, atts, err := rawmime.Parse(bytes.NewReader(raw))
+	for i := range atts {
+		if !atts[i].Inline && !atts[i].IsCalendarInvite {
+			atts[i].Data = nil
+		}
+	}
+	return text, html, atts, err
 }
 
 // FetchAttachment returns one part of the MIME source, numbered as
