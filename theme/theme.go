@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/floatpane/matcha/config"
 )
 
 // Theme defines the color palette for the application.
@@ -26,6 +27,14 @@ type Theme struct {
 	Link       color.Color `json:"-"`
 	Directory  color.Color `json:"-"`
 	Contrast   color.Color `json:"-"`
+
+	// Border, SelectionBg and HoverBg are optional overrides for the idle
+	// panel border, the selected row background and the hovered row
+	// background. Nil means the UI derives them from the other colors and
+	// the terminal background, which suits most themes.
+	Border      color.Color `json:"-"`
+	SelectionBg color.Color `json:"-"`
+	HoverBg     color.Color `json:"-"`
 }
 
 // themeJSON is the JSON-serializable form of Theme using string color values.
@@ -44,6 +53,26 @@ type themeJSON struct {
 	Link       string `json:"link"`
 	Directory  string `json:"directory"`
 	Contrast   string `json:"contrast"`
+
+	// Optional keys; empty (or missing) means derived by the UI.
+	Border      string `json:"border,omitempty"`
+	SelectionBg string `json:"selection_bg,omitempty"`
+	HoverBg     string `json:"hover_bg,omitempty"`
+}
+
+// optionalColor parses an optional theme color. Unlike the required keys,
+// an empty or unparsable value yields nil, so the UI derives the color
+// instead of drawing with no color at all (an invisible selection).
+func optionalColor(s string) color.Color {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	c := lipgloss.Color(s)
+	if _, invalid := c.(lipgloss.NoColor); invalid {
+		return nil
+	}
+	return c
 }
 
 func themeFromJSON(j themeJSON) Theme {
@@ -62,6 +91,10 @@ func themeFromJSON(j themeJSON) Theme {
 		Link:       lipgloss.Color(j.Link),
 		Directory:  lipgloss.Color(j.Directory),
 		Contrast:   lipgloss.Color(j.Contrast),
+
+		Border:      optionalColor(j.Border),
+		SelectionBg: optionalColor(j.SelectionBg),
+		HoverBg:     optionalColor(j.HoverBg),
 	}
 }
 
@@ -169,6 +202,23 @@ var CatppuccinMocha = Theme{
 	Contrast:   lipgloss.Color("#1E1E2E"),
 }
 
+var Dracula = Theme{
+	Name:       "Dracula",
+	Accent:     lipgloss.Color("#BD93F9"),
+	AccentDark: lipgloss.Color("#6272A4"),
+	AccentText: lipgloss.Color("#F8F8F2"),
+	Secondary:  lipgloss.Color("#6272A4"),
+	SubtleText: lipgloss.Color("#6272A4"),
+	MutedText:  lipgloss.Color("#F8F8F2"),
+	DimText:    lipgloss.Color("#F8F8F2"),
+	Danger:     lipgloss.Color("#FF5555"),
+	Warning:    lipgloss.Color("#FFB86C"),
+	Tip:        lipgloss.Color("#F1FA8C"),
+	Link:       lipgloss.Color("#8BE9FD"),
+	Directory:  lipgloss.Color("#BD93F9"),
+	Contrast:   lipgloss.Color("#282A36"),
+}
+
 var Native = Theme{
 	Name:       "Native",
 	Accent:     lipgloss.Color("42"),
@@ -195,6 +245,7 @@ var BuiltinThemes = []Theme{
 	Ocean,
 	Peach,
 	CatppuccinMocha,
+	Dracula,
 }
 
 // ActiveTheme is the currently active theme used for styling.
@@ -232,13 +283,14 @@ func AllThemes() []Theme {
 	return all
 }
 
-// LoadCustomThemes loads custom themes from ~/.config/matcha/themes/*.json.
+// LoadCustomThemes loads custom themes from the config directory's
+// themes/*.json (~/.config/matcha/themes by default).
 func LoadCustomThemes() []Theme {
-	home, err := os.UserHomeDir()
+	cfgDir, err := config.GetConfigDir()
 	if err != nil {
 		return nil
 	}
-	themesDir := filepath.Join(home, ".config", "matcha", "themes")
+	themesDir := filepath.Join(cfgDir, "themes")
 	entries, err := os.ReadDir(themesDir)
 	if err != nil {
 		return nil

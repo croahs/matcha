@@ -7,9 +7,10 @@ import (
 	"log"
 	"os"
 	"time"
+	"uuid"
 
+	"github.com/floatpane/matcha/backend"
 	"github.com/floatpane/matcha/daemonrpc"
-	"github.com/google/uuid"
 )
 
 // Per-handler timeouts. fetchTimeout covers reads against the upstream IMAP
@@ -153,6 +154,30 @@ func (d *Daemon) handleFetchEmailBody(ctx context.Context, _ *daemonrpc.Conn, pa
 	}, nil
 }
 
+func (d *Daemon) handleSearch(ctx context.Context, _ *daemonrpc.Conn, params json.RawMessage) (any, error) {
+	args, err := decodeParams[daemonrpc.SearchParams](params)
+	if err != nil {
+		return nil, parseError(err)
+	}
+
+	p, err := d.getProvider(args.AccountID)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+
+	// The daemon receives the raw query string and is responsible for parsing it.
+	query := backend.ParseSearchQuery(args.Query)
+
+	emails, err := p.Search(ctx, args.Folder, query)
+	if err != nil {
+		return nil, err
+	}
+	return emails, nil
+}
+
 func (d *Daemon) handleDeleteEmails(ctx context.Context, _ *daemonrpc.Conn, params json.RawMessage) (any, error) {
 	args, err := decodeParams[daemonrpc.DeleteEmailsParams](params)
 	if err != nil {
@@ -227,16 +252,14 @@ func (d *Daemon) handleMarkRead(ctx context.Context, _ *daemonrpc.Conn, params j
 	ctx, cancel := context.WithTimeout(ctx, mutateTimeout)
 	defer cancel()
 
-	for _, uid := range args.UIDs {
-		var err error
-		if args.Read {
-			err = p.MarkAsRead(ctx, args.Folder, uid)
-		} else {
-			err = p.MarkAsUnread(ctx, args.Folder, uid)
-		}
-		if err != nil {
-			log.Printf("daemon: mark read=%v %d failed: %v", args.Read, uid, err)
-		}
+	if args.Read {
+		err = p.MarkAsRead(ctx, args.Folder, args.UIDs)
+	} else {
+		err = p.MarkAsUnread(ctx, args.Folder, args.UIDs)
+	}
+	if err != nil {
+		log.Printf("daemon: mark read=%v %v failed: %v", args.Read, args.UIDs, err)
+		return nil, err
 	}
 	return true, nil
 }
@@ -362,6 +385,11 @@ func (d *Daemon) handleQueueEmail(_ context.Context, _ *daemonrpc.Conn, params j
 		SendAt: time.Now().Add(time.Duration(args.DelaySeconds) * time.Second),
 	}
 
+	if err := saveOutboxEntry(entry); err != nil {
+		// Still sent from memory, but lost if the daemon exits first.
+		log.Printf("daemon: could not persist queued email %s: %v", id, err)
+	}
+
 	d.outboxMu.Lock()
 	d.outbox[id] = entry
 	d.outboxMu.Unlock()
@@ -387,6 +415,7 @@ func (d *Daemon) handleCancelEmail(_ context.Context, _ *daemonrpc.Conn, params 
 	if !exists {
 		return nil, fmt.Errorf("job %s not found", args.JobID)
 	}
+	removeOutboxEntry(args.JobID)
 
 	log.Printf("daemon: cancelled email %s", args.JobID)
 	return true, nil

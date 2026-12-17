@@ -78,10 +78,12 @@ func (p *Palette) HandleKey(msg tea.KeyPressMsg) tea.Cmd {
 
 // HandleMouse routes a mouse event to the open palette. The wheel moves the
 // selection; a left click on a command row runs that command and closes the
-// palette (like enter); a left click outside the palette box closes it. The
-// palette is modal, so callers should not forward the event any further
-// while it is open. The geometry matches Render with the size last passed to
-// Open/UpdateSize.
+// palette (like enter); a left click on a key hint under the commands
+// presses its key (see tui.CommandPalette.PressHintAt); a left click
+// outside the palette box closes it; the scrollbar scrolls on click and
+// drag. The palette is modal, so callers should not forward the event any
+// further while it is open. The geometry matches Render with the size last
+// passed to Open/UpdateSize.
 func (p *Palette) HandleMouse(msg tea.MouseMsg) tea.Cmd {
 	if p.CommandPalette == nil {
 		return nil
@@ -93,6 +95,9 @@ func (p *Palette) HandleMouse(msg tea.MouseMsg) tea.Cmd {
 		if msg.Button != tea.MouseLeft {
 			return nil
 		}
+		if press := p.PressHintAt(msg.X, msg.Y); press != nil {
+			return press
+		}
 		hit, inside := p.ClickAt(msg.X, msg.Y)
 		if hit {
 			action := p.SelectedCmd()
@@ -102,8 +107,34 @@ func (p *Palette) HandleMouse(msg tea.MouseMsg) tea.Cmd {
 		if !inside {
 			p.Close()
 		}
+	case tea.MouseMotionMsg:
+		if msg.Button == tea.MouseLeft {
+			p.DragTo(msg.Y)
+		}
+	case tea.MouseReleaseMsg:
+		p.EndDrag()
 	}
 	return nil
+}
+
+// Hover follows the pointer at screen cell (x, y) over the open palette:
+// the command under it becomes the selection. (-1, -1) means the pointer
+// left. It reports whether the palette needs redrawing.
+func (p *Palette) Hover(x, y int) bool {
+	if p.CommandPalette == nil {
+		return false
+	}
+	return p.HoverAt(x, y)
+}
+
+// PointerShape returns the mouse pointer shape for the cell under the
+// pointer: "pointer" over a command, the scrollbar or a clickable key
+// hint, "" otherwise.
+func (p *Palette) PointerShape() string {
+	if p.CommandPalette == nil {
+		return ""
+	}
+	return p.CommandPalette.PointerShape()
 }
 
 // Allowed reports whether the command palette may be opened for the active view.
@@ -127,6 +158,10 @@ func Allowed(current tea.Model) bool {
 // BuildCommands assembles context-specific and global palette commands.
 func BuildCommands(current tea.Model, folderInbox *tui.FolderInbox, cfg *config.Config) []tui.PaletteCommand {
 	kb := config.Keybinds
+	unreadOnlyKey := kb.Inbox.ToggleUnreadOnly
+	if unreadOnlyKey == "" {
+		unreadOnlyKey = "U"
+	}
 	var cmds []tui.PaletteCommand
 	splitEnabled := cfg != nil && cfg.EnableSplitPane
 
@@ -164,15 +199,20 @@ func BuildCommands(current tea.Model, folderInbox *tui.FolderInbox, cfg *config.
 		}
 		cmds = append(cmds, EmailExportCommands(v, folderInbox)...)
 	case *tui.Inbox, *tui.FolderInbox:
+		listKey := KeyAction
+		if _, ok := current.(*tui.FolderInbox); ok {
+			listKey = inboxKeyAction
+		}
 		cmds = append(cmds,
-			tui.PaletteCommand{Title: "Refresh", Hint: kb.Inbox.Refresh, Keywords: "reload sync fetch", Action: KeyAction(kb.Inbox.Refresh)},
-			tui.PaletteCommand{Title: "Search mail", Hint: kb.Inbox.Search, Keywords: "find query", Action: KeyAction(kb.Inbox.Search)},
-			tui.PaletteCommand{Title: "Filter", Hint: kb.Inbox.Filter, Keywords: "narrow", Action: KeyAction(kb.Inbox.Filter)},
-			tui.PaletteCommand{Title: "Toggle threaded view", Hint: kb.Inbox.ToggleThreaded, Keywords: "conversation thread", Action: KeyAction(kb.Inbox.ToggleThreaded)},
-			tui.PaletteCommand{Title: "Select / visual mode", Hint: kb.Inbox.VisualMode, Keywords: "multi batch", Action: KeyAction(kb.Inbox.VisualMode)},
-			tui.PaletteCommand{Title: "Archive selected", Hint: kb.Inbox.Archive, Keywords: "file store", Action: KeyAction(kb.Inbox.Archive)},
-			tui.PaletteCommand{Title: "Delete selected", Hint: kb.Inbox.Delete, Keywords: "trash remove", Action: KeyAction(kb.Inbox.Delete)},
-			tui.PaletteCommand{Title: "Move to folder", Hint: kb.Folder.Move, Keywords: "file relocate", Action: KeyAction(kb.Folder.Move)},
+			tui.PaletteCommand{Title: "Refresh", Hint: kb.Inbox.Refresh, Keywords: "reload sync fetch", Action: listKey(kb.Inbox.Refresh)},
+			tui.PaletteCommand{Title: "Search mail", Hint: kb.Inbox.Search, Keywords: "find query", Action: listKey(kb.Inbox.Search)},
+			tui.PaletteCommand{Title: "Filter", Hint: kb.Inbox.Filter, Keywords: "narrow", Action: listKey(kb.Inbox.Filter)},
+			tui.PaletteCommand{Title: "Toggle threaded view", Hint: kb.Inbox.ToggleThreaded, Keywords: "conversation thread", Action: listKey(kb.Inbox.ToggleThreaded)},
+			tui.PaletteCommand{Title: "Toggle unread-only view", Hint: unreadOnlyKey, Keywords: "unread read filter", Action: listKey(unreadOnlyKey)},
+			tui.PaletteCommand{Title: "Select / visual mode", Hint: kb.Inbox.VisualMode, Keywords: "multi batch", Action: listKey(kb.Inbox.VisualMode)},
+			tui.PaletteCommand{Title: "Archive selected", Hint: kb.Inbox.Archive, Keywords: "file store", Action: listKey(kb.Inbox.Archive)},
+			tui.PaletteCommand{Title: "Delete selected", Hint: kb.Inbox.Delete, Keywords: "trash remove", Action: listKey(kb.Inbox.Delete)},
+			tui.PaletteCommand{Title: "Move to folder", Hint: kb.Folder.Move, Keywords: "file relocate", Action: listKey(kb.Folder.Move)},
 			tui.PaletteCommand{Title: "Jump to folder", Keywords: "navigate switch folder go", Action: func() tea.Msg { return tui.JumpToFolderMsg{} }},
 		)
 		if fi, ok := current.(*tui.FolderInbox); ok && fi.HasSplitPreview() {
@@ -242,11 +282,12 @@ func EmailExportCommands(ev *tui.EmailView, folderInbox *tui.FolderInbox) []tui.
 	formatCommands := []tui.PaletteCommand{
 		{Title: "Export as HTML", Keywords: "export save html file", Action: exportAction("html")},
 		{Title: "Export as Markdown", Keywords: "export save markdown md file", Action: exportAction("markdown")},
+		{Title: "Export as plain text", Keywords: "export save plain text txt body file", Action: exportAction("text")},
 		{Title: "Export as EML", Keywords: "export save eml raw rfc822 original file", Action: exportAction("eml")},
 	}
 
 	return []tui.PaletteCommand{
-		{Title: "Export as…", Keywords: "export save html markdown md eml raw rfc822 original file", Action: func() tea.Msg {
+		{Title: "Export as…", Keywords: "export save html markdown md plain text txt eml raw rfc822 original file", Action: func() tea.Msg {
 			return tui.OpenPaletteMsg{Commands: formatCommands}
 		}},
 		{Title: "Open in browser", Keywords: "open browser web view original", Action: openInBrowserAction},
@@ -261,12 +302,26 @@ func folderNameFromInbox(folderInbox *tui.FolderInbox) string {
 }
 
 // KeyAction returns a palette action that replays a keybinding as a synthetic key press.
+// The key comes as a tui.HintPressMsg, which the root handles exactly as the
+// typed key but without hiding the pointer: a command run with the mouse
+// (a click on its row or on "enter: run") leaves the pointer where it is
+// and lit up, and one run from the keyboard has hidden it already.
 func KeyAction(binding string) func() tea.Msg {
 	if binding == "" {
 		return nil
 	}
 	k := KeyMsgFromBinding(binding)
-	return func() tea.Msg { return k }
+	return func() tea.Msg { return tui.HintPressMsg{Key: k} }
+}
+
+// inboxKeyAction is KeyAction for the folder screen: the key goes to the
+// mail list even while the split preview has focus (see tui.InboxKeyMsg).
+func inboxKeyAction(binding string) func() tea.Msg {
+	if binding == "" {
+		return nil
+	}
+	k := KeyMsgFromBinding(binding)
+	return func() tea.Msg { return tui.InboxKeyMsg{Key: k} }
 }
 
 var namedKeyCodes = map[string]rune{

@@ -10,28 +10,34 @@ import (
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	calendar "github.com/floatpane/go-icalendar"
 	"github.com/floatpane/matcha/config"
 	"github.com/floatpane/matcha/fetcher"
-	"github.com/floatpane/matcha/theme"
 	"github.com/floatpane/matcha/view"
 )
 
-var (
-	emailHeaderStyle     = lipgloss.NewStyle().BorderStyle(lipgloss.NormalBorder()).BorderBottom(true).Padding(0, 1)
-	attachmentBoxStyle   = lipgloss.NewStyle().Border(lipgloss.NormalBorder(), false, false, false, true).PaddingLeft(2).MarginTop(1)
-	remoteImageRequestID atomic.Uint64
-)
+// remoteImageRequestID numbers remote image loads, so a view only takes the
+// result of the load it asked for last.
+var remoteImageRequestID atomic.Uint64
 
 type remoteImagesLoadedMsg struct {
 	requestID uint64
 	body      *view.RenderedBody
 	err       error
 	// userRequested is set for loads the user asked for (as opposed to
-	// re-renders after a resize), whose outcome is reported.
+	// re-renders after a resize and loads that start by themselves, see
+	// autoLoadRemoteImagesCmd), whose outcome is reported.
 	userRequested bool
+}
+
+// IsRemoteImagesResult reports whether msg is the result of a remote image
+// load. A view takes only the result of the load it started last, so the
+// app can hand it to the views it keeps off screen as well (one behind a
+// file picker): one that missed it would wait for it forever.
+func IsRemoteImagesResult(msg tea.Msg) bool {
+	_, ok := msg.(remoteImagesLoadedMsg)
+	return ok
 }
 
 // LoadRemoteImagesMsg asks the email on screen (full screen or in the split
@@ -66,6 +72,7 @@ type EmailView struct {
 	focusOnAttachments  bool
 	accountID           string
 	mailbox             MailboxKind
+	folder              string // the folder the email is in; UIDs are only unique per folder
 	disableImages       bool
 	showImages          bool
 	showRemoteImages    bool
@@ -100,9 +107,48 @@ type EmailView struct {
 	// isDraft marks an email shown from a drafts folder, which can be opened
 	// in the composer.
 	isDraft bool
+	// scroll is the body's scrollbar: its hover and drag state. Its numbers
+	// come from the viewport before every use (see syncScrollbar).
+	scroll Scrollbar
+	// pointer is where the mouse pointer is, in the view's own cells, and
+	// hover what it highlights there: an attachment row or a footer hint.
+	// The pointer is forgotten when the view moves or changes size under
+	// it (see setSize).
+	pointer pointerPos
+	hover   emailTarget
+	// clicks recognizes double clicks on attachments.
+	clicks clickTracker
+	// chromeCache keeps the layout of everything around the body.
+	chromeCache emailChromeCache
+	// frame is how the host frames the view in its panel, if it does.
+	frame emailFrame
+	// dateLayout is the layout the header writes the date in, from the
+	// user's settings (see SetDateFormat); emailDateLayout when empty.
+	dateLayout string
+	// autoLoadRemoteImages is whether the remote images load without the
+	// user asking, from the user's settings (see SetAutoLoadRemoteImages).
+	autoLoadRemoteImages bool
+	// imagesSupported is whether the terminal shows images, as checked when
+	// the view was laid out for its size and when the app said that may
+	// have changed (ImageProtocolChangedMsg). The footer offers the image
+	// keys by it: checking on every pointer move would be slow, since
+	// inside tmux it runs tmux.
+	imagesSupported bool
+	// pluginBindingsSet counts the updates of pluginKeyBindings, which the
+	// footer's layout is keyed on (see emailHintKey).
+	pluginBindingsSet int
 }
 
+// NewEmailView creates the view of an email at the given size.
 func NewEmailView(email fetcher.Email, emailIndex, width, height int, mailbox MailboxKind, disableImages bool) *EmailView {
+	m := newEmailView(email, emailIndex, mailbox, disableImages)
+	m.setSize(width, height)
+	return m
+}
+
+// newEmailView creates the view of an email, not laid out yet: the
+// constructors finish setting it up before its first layout.
+func newEmailView(email fetcher.Email, emailIndex int, mailbox MailboxKind, disableImages bool) *EmailView {
 	isSMIME := false
 	smimeTrusted := false
 	isEncrypted := false
@@ -174,30 +220,74 @@ func NewEmailView(email fetcher.Email, emailIndex, width, height int, mailbox Ma
 		isPatch:           patchInfo != nil,
 		patchInfo:         patchInfo,
 	}
-	m.setSize(width, height)
 	return m
 }
 
 // NewEmailViewPreview creates EmailView in preview mode with column and row
 // offsets for out-of-band image rendering. rowOffset is non-zero in vertical
-// split layouts where the preview sits below the inbox pane.
+// split layouts where the preview sits below the inbox pane. Preview mode
+// changes the footer, so it is set before the first layout.
 func NewEmailViewPreview(email fetcher.Email, width, height, colOffset, rowOffset int, disableImages bool) *EmailView {
-	ev := NewEmailView(email, 0, width, height, MailboxInbox, disableImages)
+	return newFramedPreview(email, paneRect{x: colOffset, y: rowOffset, w: width, h: height}, emailFrame{}, disableImages)
+}
+
+// newFramedPreview creates the preview drawn at r on the screen, framed by
+// its host's panel as f says. The frame changes the layout, so it is set
+// before the first one: laying out (and rendering the body) twice would
+// slow down opening the preview.
+func newFramedPreview(email fetcher.Email, r paneRect, f emailFrame, disableImages bool) *EmailView {
+	ev := newEmailView(email, 0, MailboxInbox, disableImages)
 	ev.isPreviewMode = true
-	ev.columnOffset = colOffset
-	ev.rowOffset = rowOffset
+	ev.columnOffset = r.x
+	ev.rowOffset = r.y
+	ev.setFrame(f)
+	ev.setSize(r.w, r.h)
 	return ev
 }
 
 // SetRowOffset sets the screen row of the view's top edge. Parents that place
-// the view inside a pane call this after layout so images line up.
+// the view inside a pane call this after layout so images line up. A view
+// that moved forgets the pointer (see setSize).
 func (m *EmailView) SetRowOffset(offset int) {
+	if offset != m.rowOffset {
+		m.pointer.clear()
+	}
 	m.rowOffset = offset
 }
 
-// SetColumnOffset sets the screen column of the view's left edge.
+// SetColumnOffset sets the screen column of the view's left edge. A view
+// that moved forgets the pointer (see setSize).
 func (m *EmailView) SetColumnOffset(offset int) {
+	if offset != m.columnOffset {
+		m.pointer.clear()
+	}
 	m.columnOffset = offset
+}
+
+// SetFolder sets the folder the email is in, which the delete and archive
+// actions carry.
+func (m *EmailView) SetFolder(folder string) {
+	m.folder = folder
+}
+
+// GetFolder returns the folder the email is in.
+func (m *EmailView) GetFolder() string {
+	return m.folder
+}
+
+// SetDateFormat sets the Go time layout the header writes the date in, the
+// one the user picked for the inbox; empty restores the reader's own.
+func (m *EmailView) SetDateFormat(layout string) {
+	m.dateLayout = layout
+}
+
+// SetAutoLoadRemoteImages sets whether the email loads its remote images by
+// itself when it opens (see Init), when the user shows its hidden images and
+// when the terminal starts showing images: the user's choice to always load
+// them. An encrypted email still waits for the user (see
+// autoLoadRemoteImagesCmd).
+func (m *EmailView) SetAutoLoadRemoteImages(v bool) {
+	m.autoLoadRemoteImages = v
 }
 
 // SetSize resizes the view and re-lays out its body.
@@ -205,8 +295,10 @@ func (m *EmailView) SetSize(width, height int) {
 	m.setSize(width, height)
 }
 
+// Init starts loading the email's remote images when the user chose to
+// load them without asking (see SetAutoLoadRemoteImages).
 func (m *EmailView) Init() tea.Cmd {
-	return nil
+	return m.autoLoadRemoteImagesCmd()
 }
 
 // handleComposeAction checks if the key matches reply, reply-all, or forward
@@ -219,7 +311,7 @@ func (m *EmailView) handleComposeAction(key string) (tea.Msg, bool) {
 	case kb.Email.ReplyAll:
 		return ReplyAllEmailMsg{Email: m.email}, true
 	case kb.Email.Forward:
-		return ForwardEmailMsg{Email: m.email}, true
+		return ForwardEmailMsg{Email: m.email, AccountID: m.accountID, Mailbox: m.mailbox, Folder: m.folder}, true
 	}
 	return nil, false
 }
@@ -248,41 +340,26 @@ func (m *EmailView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.MouseClickMsg:
-		m.handleMouseClick(msg)
+		return m, m.handleMouseClick(msg)
+	case tea.MouseMotionMsg:
+		m.handleMouseMotion(msg)
+		return m, nil
+	case tea.MouseReleaseMsg:
+		m.scroll.Release()
 		return m, nil
 	case LoadRemoteImagesMsg:
 		return m, m.requestRemoteImages()
 	case ImageProtocolChangedMsg:
-		return m, m.redrawForImageProtocol()
+		m.imagesSupported = view.ImageProtocolSupported()
+		// A terminal that shows images now loads the remote ones too, if
+		// the user chose that.
+		return m, tea.Batch(m.redrawForImageProtocol(), m.autoLoadRemoteImagesCmd())
 	case remoteImagesLoadedMsg:
 		return m, m.remoteImagesLoaded(msg)
 	}
 
 	m.viewport, cmd = m.viewport.Update(msg)
 	return m, cmd
-}
-
-// handleMouseClick focuses an attachment when one is clicked and returns
-// focus to the body for clicks elsewhere. Coordinates are relative to the
-// view's top-left corner.
-func (m *EmailView) handleMouseClick(msg tea.MouseClickMsg) {
-	if msg.Button != tea.MouseLeft {
-		return
-	}
-	y := msg.Y - m.rowOffset
-	rows := len(m.email.Attachments)
-	if m.chrome().compactAttachments {
-		rows = min(rows, 1)
-	}
-	if top := m.attachmentsTop(); rows > 0 && y >= top && y < top+rows {
-		m.focusOnAttachments = true
-		if rows > 1 {
-			m.attachmentCursor = y - top
-		}
-	} else {
-		m.focusOnAttachments = false
-	}
-	m.syncLayout()
 }
 
 // handleKeyPress processes a key press in the email view. It returns a non-nil
@@ -322,32 +399,35 @@ func (m *EmailView) handleAttachmentFocusKey(msg tea.KeyPressMsg) (bool, func() 
 		}
 		return true, func() (tea.Model, tea.Cmd) { return m, nil }
 	case keyEnter:
-		if len(m.email.Attachments) > 0 && m.attachmentCursor < len(m.email.Attachments) {
-			selected := m.email.Attachments[m.attachmentCursor]
-			idx := m.emailIndex
-			uid := m.email.UID
-			accountID := m.accountID
-			mailbox := m.mailbox
-			return true, func() (tea.Model, tea.Cmd) {
-				return m, func() tea.Msg {
-					return DownloadAttachmentMsg{
-						Index:     idx,
-						UID:       uid,
-						Filename:  selected.Filename,
-						PartID:    selected.PartID,
-						Data:      selected.Data,
-						AccountID: accountID,
-						Mailbox:   mailbox,
-						Encoding:  selected.Encoding,
-					}
-				}
-			}
+		if cmd := m.downloadAttachmentCmd(); cmd != nil {
+			return true, func() (tea.Model, tea.Cmd) { return m, cmd }
 		}
 	case kb.Email.FocusAttachments:
 		m.focusOnAttachments = false
 		return true, func() (tea.Model, tea.Cmd) { return m, nil }
 	}
 	return false, nil
+}
+
+// downloadAttachmentCmd returns the command that downloads the attachment
+// under the cursor, or nil when there is none.
+func (m *EmailView) downloadAttachmentCmd() tea.Cmd {
+	if m.attachmentCursor < 0 || m.attachmentCursor >= len(m.email.Attachments) {
+		return nil
+	}
+	selected := m.email.Attachments[m.attachmentCursor]
+	msg := DownloadAttachmentMsg{
+		Index:     m.emailIndex,
+		UID:       m.email.UID,
+		Filename:  selected.Filename,
+		PartID:    selected.PartID,
+		Data:      selected.Data,
+		AccountID: m.accountID,
+		Mailbox:   m.mailbox,
+		Encoding:  selected.Encoding,
+		Folder:    m.folder,
+	}
+	return func() tea.Msg { return msg }
 }
 
 func (m *EmailView) loadRemoteImagesKey() string {
@@ -384,9 +464,30 @@ func (m *EmailView) requestRemoteImages() tea.Cmd {
 	return cmd
 }
 
+// autoLoadRemoteImagesCmd loads the remote images by itself, when the user
+// chose to load them without asking: only while the email's images are
+// shown, the email has remote images and they are neither shown nor loading
+// yet, and the terminal shows images (checked last, since inside tmux it
+// runs tmux). The user did not ask for this email's images, so the load
+// says nothing when images fail: the footer and the palette offer to retry
+// them, as after any load, and they are not retried by themselves.
+//
+// An encrypted email waits for the user: in a tampered one, the remote
+// images can carry the decrypted text to whoever tampered with it (EFAIL).
+func (m *EmailView) autoLoadRemoteImagesCmd() tea.Cmd {
+	if !m.autoLoadRemoteImages || !m.showImages || m.remoteImageCount == 0 ||
+		m.showRemoteImages || m.isEncrypted || m.isPGPEncrypted || !m.canLoadRemoteImages() {
+		return nil
+	}
+	cmd := m.loadRemoteImagesCmd(false)
+	m.syncLayout()
+	return cmd
+}
+
 // loadRemoteImagesCmd renders the body with remote images in the background.
-// A load the user asked for retries every image; re-renders for a new size
-// skip the ones that failed before, which would only fail again, slowly.
+// A load the user asked for retries every image; other loads (re-renders for
+// a new size, loads that start by themselves) skip the ones that failed
+// before, which would only fail again, slowly.
 func (m *EmailView) loadRemoteImagesCmd(userRequested bool) tea.Cmd {
 	m.remoteImagesLoading = true
 	m.resizedWhileLoading = false
@@ -517,7 +618,10 @@ func (m *EmailView) handleEmailBodyKey(msg tea.KeyPressMsg) (bool, func() (tea.M
 		if view.ImageProtocolSupported() {
 			m.showImages = !m.showImages
 			m.regenerateBody()
-			return true, func() (tea.Model, tea.Cmd) { return m, nil }
+			// Showing the images loads the remote ones too, if the user
+			// chose that.
+			cmd := m.autoLoadRemoteImagesCmd()
+			return true, func() (tea.Model, tea.Cmd) { return m, cmd }
 		}
 	case m.loadRemoteImagesKey():
 		if m.canLoadRemoteImages() {
@@ -534,18 +638,20 @@ func (m *EmailView) handleEmailBodyKey(msg tea.KeyPressMsg) (bool, func() (tea.M
 		accountID := m.accountID
 		uid := m.email.UID
 		mailbox := m.mailbox
+		folder := m.folder
 		return true, func() (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg {
-				return DeleteEmailMsg{UID: uid, AccountID: accountID, Mailbox: mailbox}
+				return DeleteEmailMsg{UID: uid, AccountID: accountID, Mailbox: mailbox, Folder: folder}
 			}
 		}
 	case kb.Email.Archive:
 		accountID := m.accountID
 		uid := m.email.UID
 		mailbox := m.mailbox
+		folder := m.folder
 		return true, func() (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg {
-				return ArchiveEmailMsg{UID: uid, AccountID: accountID, Mailbox: mailbox}
+				return ArchiveEmailMsg{UID: uid, AccountID: accountID, Mailbox: mailbox, Folder: folder}
 			}
 		}
 	case kb.Email.RsvpAccept, kb.Email.RsvpDecline, kb.Email.RsvpTentative:
@@ -727,11 +833,19 @@ func (m *EmailView) regenerateBody() {
 	m.viewport.SetContent(text + "\n")
 }
 
-// setSize lays the view out for a new size and re-renders the body.
+// setSize lays the view out for a new size and re-renders the body. A new
+// size moves the layout under the pointer, and where the pointer rests on
+// the new one is unknown until it moves again (the hosts forget it too):
+// the view forgets it rather than highlight what is not under it.
 func (m *EmailView) setSize(width, height int) {
-	m.width = max(width, 1)
-	m.height = max(height, 1)
-	m.viewport.SetWidth(m.width)
+	width, height = max(width, 1), max(height, 1)
+	if width != m.width || height != m.height {
+		m.pointer.clear()
+	}
+	m.width, m.height = width, height
+	// Inside tmux, a resize is how another terminal attaching shows.
+	m.imagesSupported = view.ImageProtocolSupported()
+	m.viewport.SetWidth(m.bodyWidth())
 	m.viewport.SetHeight(max(1, m.height-m.chromeHeight()))
 	m.regenerateBody()
 	// The help bar depends on the body (whether it has remote images), so
@@ -743,125 +857,36 @@ func (m *EmailView) setSize(width, height int) {
 }
 
 // syncLayout re-applies the viewport height after state changes that alter
-// the height of the surrounding chrome (help text, attachment focus).
-func (m *EmailView) syncLayout() {
+// the height of the surrounding chrome (help text, attachment focus, the
+// host's frame), and wraps the body again when its width changed (the
+// host took the scrollbar onto its border or gave it back). It reports
+// whether the layout changed.
+func (m *EmailView) syncLayout() bool {
+	if m.width > 0 && m.viewport.Width() != m.bodyWidth() {
+		m.setSize(m.width, m.height)
+		return true
+	}
 	if h := max(1, m.height-m.chromeHeight()); h != m.viewport.Height() {
 		m.viewport.SetHeight(h)
+		return true
 	}
-}
-
-// emailChrome holds the rendered parts of the view around the body.
-type emailChrome struct {
-	header      string
-	calendar    string
-	attachments string
-	help        string
-	// compactAttachments is set when the attachment list is collapsed to a
-	// single line; only the selected attachment is then clickable.
-	compactAttachments bool
-}
-
-func (c emailChrome) height() int {
-	h := lipgloss.Height(c.header) + lipgloss.Height(c.help)
-	if c.calendar != "" {
-		h += lipgloss.Height(c.calendar)
-	}
-	if c.attachments != "" {
-		h += lipgloss.Height(c.attachments)
-	}
-	return h
-}
-
-// minBodyRows is the body height the chrome gives way to on small screens.
-const minBodyRows = 3
-
-// chrome renders everything around the body. When the view is too short for
-// all of it, parts are compacted one step at a time (one-line help, one-line
-// header, a single attachment line, no calendar card) so the body keeps
-// some room and the view never grows taller than its height.
-func (m *EmailView) chrome() emailChrome {
-	c := emailChrome{
-		header:      m.renderHeader(3),
-		calendar:    m.renderCalendar(),
-		attachments: m.renderAttachmentView(false),
-		help:        m.renderHelp(),
-	}
-	budget := m.height - min(minBodyRows, max(1, m.height/3))
-	if c.height() <= budget {
-		return c
-	}
-	c.help = ansi.Truncate(strings.ReplaceAll(c.help, "\n", " "), max(1, m.width-1), "…")
-	if c.height() <= budget {
-		return c
-	}
-	c.header = m.renderHeader(1)
-	if c.height() <= budget {
-		return c
-	}
-	if c.attachments != "" {
-		c.attachments = m.renderAttachmentView(true)
-		c.compactAttachments = true
-	}
-	if c.height() <= budget {
-		return c
-	}
-	c.calendar = ""
-	return c
-}
-
-// chromeHeight is the number of rows used by everything but the body.
-func (m *EmailView) chromeHeight() int {
-	return m.chrome().height()
-}
-
-// bodyTop is the row, relative to the view, where the body viewport starts.
-func (m *EmailView) bodyTop() int {
-	c := m.chrome()
-	top := lipgloss.Height(c.header)
-	if c.calendar != "" {
-		top += lipgloss.Height(c.calendar)
-	}
-	return top
-}
-
-// attachmentsTop is the row, relative to the view, of the first attachment
-// (after the box margin and, when expanded, the "Attachments:" title).
-func (m *EmailView) attachmentsTop() int {
-	top := m.bodyTop() + m.viewport.Height() + attachmentBoxStyle.GetMarginTop()
-	if !m.chrome().compactAttachments {
-		top++
-	}
-	return top
-}
-
-func (m *EmailView) View() tea.View {
-	c := m.chrome()
-	sections := []string{c.header}
-	if c.calendar != "" {
-		sections = append(sections, c.calendar)
-	}
-	sections = append(sections, m.viewport.View())
-	if c.attachments != "" {
-		sections = append(sections, c.attachments)
-	}
-	sections = append(sections, c.help)
-	content := strings.Join(sections, "\n")
-	if m.width > 0 && m.height > 0 {
-		content = fitBox(content, m.width, m.height)
-	}
-	return tea.NewView(content)
+	return false
 }
 
 // VisibleImages reports where the out-of-band images of this view are on
-// screen. Kitty images that are partly scrolled out of the body are clipped
-// to the visible band; Sixel images are only shown while fully visible.
+// screen: in the body's rows, from its left edge (bodyLeft). Kitty images
+// that are partly scrolled out of the body are clipped to the visible band;
+// Sixel images are only shown while fully visible. The layout is brought up
+// to date first, like View does, so images and text agree.
 func (m *EmailView) VisibleImages() []ScreenImage {
 	if !m.showImages || len(m.imagePlacements) == 0 {
 		return nil
 	}
+	m.syncLayout()
 	top := m.viewport.YOffset()
 	height := m.viewport.Height()
 	originRow := m.rowOffset + m.bodyTop()
+	originCol := m.columnOffset + m.bodyLeft()
 	var out []ScreenImage
 	for i, p := range m.imagePlacements {
 		if p.Rows < 1 || p.Cols < 1 {
@@ -877,7 +902,7 @@ func (m *EmailView) VisibleImages() []ScreenImage {
 			Placement: uint32(i + 1),
 			Protocol:  p.Protocol,
 			Row:       originRow + first - top,
-			Col:       m.columnOffset,
+			Col:       originCol,
 			Cols:      p.Cols,
 			Rows:      last - first,
 			Data:      p.Encoded,
@@ -901,177 +926,6 @@ func (m *EmailView) VisibleImages() []ScreenImage {
 	return out
 }
 
-// renderHeader renders the email header bar, including crypto and patch
-// badges, wrapped to at most maxLines lines.
-func (m *EmailView) renderHeader(maxLines int) string {
-	var cryptoStatus strings.Builder
-
-	if m.isEncrypted {
-		cryptoStatus.WriteString(lipgloss.NewStyle().Foreground(theme.ActiveTheme.Accent).Render(" [S/MIME: 🔒 Encrypted]"))
-	} else if m.isSMIME {
-		if m.smimeTrusted {
-			cryptoStatus.WriteString(lipgloss.NewStyle().Foreground(theme.ActiveTheme.Accent).Render(" [S/MIME: ✅ Trusted]"))
-		} else {
-			cryptoStatus.WriteString(lipgloss.NewStyle().Foreground(theme.ActiveTheme.Danger).Render(" [S/MIME: ❌ Untrusted]"))
-		}
-	}
-	if m.isPGPEncrypted {
-		cryptoStatus.WriteString(lipgloss.NewStyle().Foreground(theme.ActiveTheme.Accent).Render(" [PGP: 🔒 Encrypted]"))
-	} else if m.isPGP {
-		if m.pgpTrusted {
-			cryptoStatus.WriteString(lipgloss.NewStyle().Foreground(theme.ActiveTheme.Accent).Render(" [PGP: ✅ Verified]"))
-		} else {
-			cryptoStatus.WriteString(lipgloss.NewStyle().Foreground(theme.ActiveTheme.Danger).Render(" [PGP: ⚠️ Unverified]"))
-		}
-	}
-	if m.isPatch {
-		cryptoStatus.WriteString(lipgloss.NewStyle().Foreground(theme.ActiveTheme.Accent).Render(" [📮 Patch]"))
-	}
-
-	received := ""
-	if !m.email.Date.IsZero() {
-		received = " | Received: " + m.email.Date.Local().Format("Mon 2 Jan 2006 15:04")
-	}
-	header := fmt.Sprintf("From: %s | Subject: %s%s | To: %s%s",
-		normalizeInboxRowText(m.email.From),
-		normalizeInboxRowText(m.email.Subject),
-		received,
-		normalizeInboxRowText(strings.Join(m.email.To, ", ")),
-		cryptoStatus.String())
-	// Long headers wrap; cap them so the body keeps most of the space.
-	maxLines = max(1, maxLines)
-	inner := max(1, m.width-emailHeaderStyle.GetHorizontalFrameSize())
-	lines := strings.Split(lipgloss.Wrap(header, inner, ""), "\n")
-	if len(lines) > maxLines {
-		lines = lines[:maxLines]
-		lines[maxLines-1] = ansi.Truncate(lines[maxLines-1], max(1, inner-1), "") + "…"
-	}
-	return emailHeaderStyle.Width(m.width).Render(strings.Join(lines, "\n"))
-}
-
-// renderHelp renders the bottom help bar based on current focus and state,
-// wrapped to the view width.
-func (m *EmailView) renderHelp() string {
-	kb := config.Keybinds
-	if m.focusOnAttachments {
-		helpText := joinHelp(
-			helpItem("", navArrowsLabel(), "navigate"),
-			helpItem("", keyEnter, "download"),
-			helpItem("", joinKeys(kbKey(kb.Global.Cancel, "esc"), kbKey(kb.Email.FocusAttachments, "tab")), "back to email body"),
-		)
-		if m.pluginStatus != "" {
-			helpText += helpSeparator + m.pluginStatus
-		}
-		return helpStyle.Width(m.width).Render(helpText)
-	}
-
-	if m.readOnly {
-		helpText := joinHelp(
-			helpItem("", navArrowsLabel(), "scroll"),
-			helpItem("", joinKeys(kbKey(kb.Global.Cancel, "esc"), replySplitSwitchKey), "back to reply"),
-		)
-		if len(m.links) > 0 && kb.Email.OpenLink != "" {
-			helpText += helpSeparator + helpItem("", kb.Email.OpenLink, "open link").String()
-		}
-		if view.ImageProtocolSupported() {
-			helpText += helpSeparator + helpItem("", kbKey(kb.Email.ToggleImages, "i"), "toggle images").String()
-		}
-		return helpStyle.Width(m.width).Render(helpText)
-	}
-
-	var shortcuts strings.Builder
-	if m.isDraft {
-		shortcuts.WriteString(helpItem("", kbKey(kb.Email.EditDraft, "e"), "edit draft").String())
-		shortcuts.WriteString(helpSeparator)
-	}
-	shortcuts.WriteString(joinHelp(
-		helpItem("", "n/p", "next/prev"),
-		helpItem("", kbKey(kb.Email.Archive, "a"), "archive"),
-	))
-	for _, pk := range m.pluginKeyBindings {
-		shortcuts.WriteString(helpSeparator)
-		shortcuts.WriteString(pk.Key)
-		shortcuts.WriteString(": ")
-		shortcuts.WriteString(pk.Description)
-	}
-	shortcuts.WriteString(helpSeparator)
-	shortcuts.WriteString(joinHelp(
-		helpItem("", kbKey(kb.Email.Reply, "r"), "reply"),
-		helpItem("", kbKey(kb.Email.ReplyAll, "shift+r"), "reply all"),
-		helpItem("", kbKey(kb.Email.Forward, "f"), "forward"),
-		helpItem("", kbKey(kb.Email.Delete, "d"), "delete"),
-	))
-	if len(m.links) > 0 && kb.Email.OpenLink != "" {
-		shortcuts.WriteString(helpSeparator)
-		shortcuts.WriteString(helpItem("\uf0c1", kb.Email.OpenLink, "open link").String())
-	}
-	if len(m.email.Attachments) > 0 {
-		shortcuts.WriteString(helpSeparator)
-		shortcuts.WriteString(helpItem("", kbKey(kb.Email.FocusAttachments, "tab"), "focus attachments").String())
-	}
-	shortcuts.WriteString(helpSeparator)
-	shortcuts.WriteString(helpItem("", kbKey(kb.Global.Cancel, "esc"), "back to inbox").String())
-	if m.isPatch && m.patchInfo != nil && m.patchInfo.HasDiff {
-		shortcuts.WriteString(helpSeparator)
-		shortcuts.WriteString(helpItem("", kbKey(kb.Email.ApplyPatch, "p"), "apply patch").String())
-	}
-	shortcuts.WriteString(helpSeparator)
-	shortcuts.WriteString(helpItem("", kbKey(kb.Email.SendPatch, "P"), "send patch").String())
-	if view.ImageProtocolSupported() {
-		shortcuts.WriteString(helpSeparator)
-		shortcuts.WriteString(helpItem("", kbKey(kb.Email.ToggleImages, "i"), "toggle images").String())
-		switch {
-		case m.remoteImagesLoading:
-			shortcuts.WriteString(helpSeparator)
-			shortcuts.WriteString("loading remote images…")
-		case !m.showRemoteImages && m.remoteImageCount > 0:
-			shortcuts.WriteString(helpSeparator)
-			shortcuts.WriteString(helpItem("", m.loadRemoteImagesKey(), "load remote images").String())
-		case m.showRemoteImages && len(m.remoteFailed) > 0:
-			shortcuts.WriteString(helpSeparator)
-			shortcuts.WriteString(helpItem("", m.loadRemoteImagesKey(), "retry remote images").String())
-		}
-	}
-	if m.pluginStatus != "" {
-		shortcuts.WriteString(helpSeparator)
-		shortcuts.WriteString(m.pluginStatus)
-	}
-	return helpStyle.Width(m.width).Render(shortcuts.String())
-}
-
-// renderAttachmentView renders the attachment list panel. The compact form
-// is a single line showing the selected attachment.
-func (m *EmailView) renderAttachmentView(compact bool) string {
-	if len(m.email.Attachments) == 0 {
-		return ""
-	}
-	inner := max(1, m.width-attachmentBoxStyle.GetHorizontalFrameSize())
-	if compact {
-		cursor := min(m.attachmentCursor, len(m.email.Attachments)-1)
-		style := itemStyle
-		marker := "  "
-		if m.focusOnAttachments {
-			style = selectedItemStyle
-			marker = "▌ "
-		}
-		label := fmt.Sprintf("%s%s (%d/%d)", marker, normalizeInboxRowText(m.email.Attachments[cursor].Filename), cursor+1, len(m.email.Attachments))
-		return attachmentBoxStyle.Render(style.Render(ansi.Truncate(label, max(1, inner-style.GetHorizontalFrameSize()), "…")))
-	}
-	lines := make([]string, 0, len(m.email.Attachments)+1)
-	lines = append(lines, "Attachments:")
-	for i, attachment := range m.email.Attachments {
-		cursor := "  "
-		style := itemStyle
-		if m.focusOnAttachments && i == m.attachmentCursor {
-			cursor = "▌ "
-			style = selectedItemStyle
-		}
-		name := ansi.Truncate(cursor+normalizeInboxRowText(attachment.Filename), max(1, inner-style.GetHorizontalFrameSize()), "…")
-		lines = append(lines, style.Render(name))
-	}
-	return attachmentBoxStyle.Render(strings.Join(lines, "\n"))
-}
-
 // canRSVP reports whether the event is an invitation that takes a reply.
 // Replies, cancellations and counter-proposals (Outlook's "New Time
 // Proposed") carry no organizer to answer and must not be answered.
@@ -1080,14 +934,6 @@ func canRSVP(event *calendar.Event) bool {
 		return false
 	}
 	return event.Method == "" || strings.EqualFold(event.Method, "REQUEST")
-}
-
-// renderCalendar renders the meeting invite card, or "" without an invite.
-func (m *EmailView) renderCalendar() string {
-	if !m.hasCalendarInvite || m.calendarEvent == nil {
-		return ""
-	}
-	return renderCalendarInvite(m.calendarEvent, m.width)
 }
 
 // GetAccountID returns the account ID for this email
@@ -1130,6 +976,7 @@ func (m *EmailView) SetPluginStatus(status string) {
 // SetPluginKeyBindings sets the plugin-registered key bindings for display in the help bar.
 func (m *EmailView) SetPluginKeyBindings(bindings []PluginKeyBinding) {
 	m.pluginKeyBindings = bindings
+	m.pluginBindingsSet++
 	m.syncLayout()
 }
 
@@ -1154,48 +1001,6 @@ func wrapBodyToWidth(body string, width int) string {
 // GetEmail returns the email being viewed
 func (m *EmailView) GetEmail() fetcher.Email {
 	return m.email
-}
-
-// renderCalendarInvite renders a calendar invite card no wider than width.
-func renderCalendarInvite(event *calendar.Event, width int) string {
-	if event == nil {
-		return ""
-	}
-
-	style := lipgloss.NewStyle().
-		Border(lipgloss.DoubleBorder()).
-		BorderForeground(theme.ActiveTheme.Accent).
-		Padding(1, 2).
-		MarginTop(1).
-		MarginBottom(1)
-	if width > 0 {
-		style = style.Width(min(width, 80))
-	}
-
-	kb := config.Keybinds
-	var b strings.Builder
-	b.WriteString("📅 Meeting Invite\n\n")
-	fmt.Fprintf(&b, "Title:    %s\n", event.Summary)
-	fmt.Fprintf(&b, "When:     %s\n", formatEventTime(event.Start, event.End))
-
-	if event.Location != "" {
-		fmt.Fprintf(&b, "Where:    %s\n", event.Location)
-	}
-
-	fmt.Fprintf(&b, "Organizer: %s\n", event.Organizer)
-
-	if event.Description != "" {
-		desc := truncateString(event.Description, 100)
-		fmt.Fprintf(&b, "\n%s\n", desc)
-	}
-
-	if canRSVP(event) {
-		b.WriteString("\n")
-		b.WriteString(lipgloss.NewStyle().Italic(true).Render(fmt.Sprintf("Press %s:Accept  %s:Decline  %s:Tentative",
-			kbKey(kb.Email.RsvpAccept, "1"), kbKey(kb.Email.RsvpDecline, "2"), kbKey(kb.Email.RsvpTentative, "3"))))
-	}
-
-	return style.Render(b.String())
 }
 
 // formatEventTime formats event start/end times

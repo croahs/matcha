@@ -1,6 +1,7 @@
 package tui
 
 import (
+	tea "charm.land/bubbletea/v2"
 	calendar "github.com/floatpane/go-icalendar"
 	"github.com/floatpane/matcha/backend"
 	"github.com/floatpane/matcha/config"
@@ -34,6 +35,9 @@ type ViewEmailMsg struct {
 	AccountID string
 	Mailbox   MailboxKind
 	Email     *fetcher.Email
+	// Folder is the folder the email was in when this was issued. UIDs are
+	// only unique per folder, so it must not be resolved later.
+	Folder string
 }
 
 type SendEmailMsg struct {
@@ -45,14 +49,16 @@ type SendEmailMsg struct {
 	AttachmentPaths []string
 	InReplyTo       string
 	References      []string
-	AccountID       string // ID of the account to send from
-	FromOverride    string // Custom From address (used when account is catch-all)
-	QuotedText      string // Hidden quoted text appended when sending
-	Signature       string // Signature to append to email body
-	SignSMIME       bool   // Whether to sign the email using S/MIME
-	EncryptSMIME    bool   // Whether to encrypt the email using S/MIME
-	SignPGP         bool   // Whether to sign the email using PGP
-	EncryptPGP      bool   // Whether to encrypt the email using PGP
+	AccountID       string                   // ID of the account to send from
+	FromOverride    string                   // Custom From address (used when account is catch-all)
+	QuotedText      string                   // Hidden quoted text appended when sending
+	Forwarded       *config.ForwardedMessage // Original message appended to a forward
+	Signature       string                   // Signature to append to email body
+	SignSMIME       bool                     // Whether to sign the email using S/MIME
+	EncryptSMIME    bool                     // Whether to encrypt the email using S/MIME
+	SignPGP         bool                     // Whether to sign the email using PGP
+	EncryptPGP      bool                     // Whether to encrypt the email using PGP
+	DraftID         string                   // Draft of this email, deleted once it is sent
 }
 
 type EmailQueuedMsg struct {
@@ -85,6 +91,8 @@ type Credentials struct {
 	IMAPPort     int
 	SMTPServer   string
 	SMTPPort     int
+	SMTPUsername string // Optional SMTP login. If empty, sending authenticates as Host.
+	SMTPPassword string // Optional SMTP password. If empty, a stored one is kept, else Password is used.
 	Insecure     bool
 	AuthMethod   string // "password" or "oauth2"
 	Protocol     string // "imap" (default), "jmap", or "pop3"
@@ -186,6 +194,7 @@ type EmailsFetchedMsg struct {
 type UpdatePreviewMsg struct {
 	UID       uint32
 	AccountID string
+	Folder    string // see ViewEmailMsg.Folder
 }
 
 // ToggleSplitOrientationMsg requests switching the split pane orientation
@@ -214,6 +223,12 @@ type PreviewBodyFetchedMsg struct {
 }
 
 type FetchErr error
+
+// FolderEmailsPageFailedMsg identifies the folder whose pagination request failed.
+type FolderEmailsPageFailedMsg struct {
+	FolderName string
+	Err        error
+}
 
 type SearchRequestedMsg struct {
 	Query      backend.SearchQuery
@@ -258,7 +273,9 @@ type FetchMoreEmailsMsg struct {
 	Limit     uint32
 }
 
-type FetchingMoreEmailsMsg struct{}
+type FetchingMoreEmailsMsg struct {
+	FolderName string
+}
 
 type EmailsAppendedMsg struct {
 	Emails    []fetcher.Email
@@ -275,7 +292,20 @@ type ReplyAllEmailMsg struct {
 }
 
 type ForwardEmailMsg struct {
-	Email fetcher.Email
+	Email     fetcher.Email
+	AccountID string
+	Mailbox   MailboxKind
+	Folder    string // see ViewEmailMsg.Folder
+}
+
+// ForwardReadyMsg opens a composer with the original message attached.
+type ForwardReadyMsg struct {
+	Subject   string
+	AccountID string
+	Forwarded config.ForwardedMessage
+	// Failed lists attachments that could not be loaded; they stay in
+	// Forwarded.Attachments with Err set so the user can remove them.
+	Failed []string
 }
 
 type SetComposerCursorToStartMsg struct{}
@@ -303,6 +333,7 @@ type DeleteEmailMsg struct {
 	UID       uint32
 	AccountID string
 	Mailbox   MailboxKind
+	Folder    string // see ViewEmailMsg.Folder
 }
 
 // ReloadThemeMsg asks the UI to re-read the active theme from disk.
@@ -318,6 +349,7 @@ type ArchiveEmailMsg struct {
 	UID       uint32
 	AccountID string
 	Mailbox   MailboxKind
+	Folder    string // see ViewEmailMsg.Folder
 }
 
 type EmailActionDoneMsg struct {
@@ -332,12 +364,14 @@ type BatchDeleteEmailsMsg struct {
 	UIDs      []uint32
 	AccountID string
 	Mailbox   MailboxKind
+	Folder    string // see ViewEmailMsg.Folder
 }
 
 type BatchArchiveEmailsMsg struct {
 	UIDs      []uint32
 	AccountID string
 	Mailbox   MailboxKind
+	Folder    string // see ViewEmailMsg.Folder
 }
 
 type BatchMoveEmailsMsg struct {
@@ -348,6 +382,7 @@ type BatchMoveEmailsMsg struct {
 }
 
 type BatchEmailActionDoneMsg struct {
+	JobID        string // the PendingAction the call ran for
 	Count        int
 	SuccessCount int
 	FailureCount int
@@ -379,13 +414,13 @@ type AttachmentDownloadedMsg struct {
 }
 
 // ExportEmailMsg requests exporting the current email to a file.
-// Format is "html", "markdown", or "eml".
+// Format is "html", "markdown", "text", or "eml".
 type ExportEmailMsg struct {
 	Email    fetcher.Email
 	Account  string
 	Folder   string
 	Mailbox  MailboxKind
-	Format   string // "html", "markdown", or "eml"
+	Format   string // "html", "markdown", "text", or "eml"
 	SavePath string // empty means show a file picker first
 }
 
@@ -483,6 +518,7 @@ type GoToEditAccountMsg struct {
 	IMAPPort     int
 	SMTPServer   string
 	SMTPPort     int
+	SMTPUsername string
 	Insecure     bool
 	Protocol     string
 	JMAPEndpoint string
@@ -682,6 +718,14 @@ type SwitchFolderMsg struct {
 // JumpToFolderMsg signals opening the jump-to-folder picker from command palette.
 type JumpToFolderMsg struct{}
 
+// InboxKeyMsg presses Key on the mail list, even while the split preview has
+// focus: the command palette's inbox commands are meant for the list, and the
+// preview binds the same keys to other actions (r refreshes the list but
+// replies in the preview).
+type InboxKeyMsg struct {
+	Key tea.KeyPressMsg
+}
+
 // FolderEmailsFetchedMsg signals that emails from a folder have been fetched.
 type FolderEmailsFetchedMsg struct {
 	Emails     []fetcher.Email
@@ -856,8 +900,9 @@ type GoToSetupGuideMsg struct{}
 // SetupGuideDoneMsg signals that the user completed (or dismissed) the setup guide.
 type SetupGuideDoneMsg struct{}
 
-// MouseSupportChosenMsg is dispatched from the Choice screen when the user
-// answers the "enable mouse support?" startup question.
+// MouseSupportChosenMsg is dispatched when the user turns mouse support on
+// or off: by answering the setup guide's mouse step, or with the Mouse
+// Support option of Settings → General. The root saves the choice.
 type MouseSupportChosenMsg struct {
 	Enabled bool
 }

@@ -16,7 +16,7 @@ const (
 )
 
 func (m *Settings) updateTheme(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	themes := theme.AllThemes()
+	themes := m.themes
 
 	switch msg.String() {
 	case "up", "k":
@@ -39,48 +39,38 @@ func (m *Settings) updateTheme(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// themePage lists the themes, previewing the highlighted one when there is
-// room for it.
-func (m *Settings) themePage() settingsPage {
-	themes := theme.AllThemes()
-
-	body := make([]string, len(themes))
-	for i, thm := range themes {
-		label := thm.Name
-		if thm.Name == theme.ActiveTheme.Name {
-			label += " (" + t("settings_theme.current") + ")"
-		}
-		selected := m.themeCursor == i
-		body[i] = m.contentItemStyle(selected).Render(m.contentCursor(selected) + label)
-	}
-
+// themePage lists the themes, previewing the highlighted one below them
+// when the panel, width cells wide inside, has room for it. The rows are
+// drawn when shown.
+func (m *Settings) themePage(width int) settingsPage {
+	themes, active, selected := m.themes, theme.ActiveTheme.Name, m.pageSelection(m.themeCursor)
 	page := settingsPage{
 		key:      "theme",
-		header:   titleStyle.Render(t("settings_theme.title")) + "\n",
-		body:     body,
+		bodyLen:  len(themes),
 		focusTop: m.themeCursor,
 		focusBot: m.themeCursor,
 		rows:     true,
+		selected: selected,
+		help:     t("settings_theme.help"),
+	}
+	page.line = func(i int) string {
+		rest := ""
+		if themes[i].Name == active {
+			rest = " " + lsStyles.accent.Render("("+t("settings_theme.current")+")")
+		}
+		return settingsRow(themes[i].Name, rest, i == selected)
 	}
 
 	previewTheme := theme.ActiveTheme
-	if m.themeCursor >= 0 && m.themeCursor < len(themes) {
-		previewTheme = themes[m.themeCursor]
+	if m.themeCursor >= 0 && m.themeCursor < len(m.themes) {
+		previewTheme = m.themes[m.themeCursor]
 	}
-	previewWidth := themePreviewMaxWidth
-	if w := m.contentWidth(); w > 0 {
-		previewWidth = min(w, themePreviewMaxWidth)
-	}
-	if previewWidth >= themePreviewMinWidth {
+	if previewWidth := min(settingsTextWidth(width), themePreviewMaxWidth); previewWidth >= themePreviewMinWidth {
 		page.extra = "\n" + renderThemePreview(previewTheme, previewWidth)
 	}
-
-	var footer strings.Builder
 	if !m.cfg.HideTips {
-		footer.WriteString("\n" + TipStyle.Render("Tip: Custom themes can be added as JSON files in ~/.config/matcha/themes/") + "\n")
+		page.note = lsStyles.tip.Render("Tip: Custom themes can be added as JSON files in ~/.config/matcha/themes/")
 	}
-	footer.WriteString("\n" + helpStyle.Render(t("settings_theme.help")))
-	page.footer = footer.String()
 	return page
 }
 
@@ -111,21 +101,55 @@ func renderThemePreview(t theme.Theme, previewWidth int) string {
 
 	var b strings.Builder
 
-	b.WriteString(title.Render("Preview: "+t.Name) + "\n\n")
-	b.WriteString(activeTab.Render("Inbox") + "  " + secondary.Render("Sent") + "  " + secondary.Render("Drafts") + "\n")
-	b.WriteString(secondary.Render(strings.Repeat("─", inner)) + "\n")
+	b.WriteString(title.Render("Preview: " + t.Name))
+	b.WriteString("\n\n")
+	b.WriteString(activeTab.Render("Inbox"))
+	b.WriteString("  ")
+	b.WriteString(secondary.Render("Sent"))
+	b.WriteString("  ")
+	b.WriteString(secondary.Render("Drafts"))
+	b.WriteString("\n")
+	b.WriteString(secondary.Render(strings.Repeat("─", inner)))
+	b.WriteString("\n")
 
-	b.WriteString(accentBold.Render("▌ ") + dim.Render("Alice  ") + accent.Render("Meeting tomorrow") + "  " + muted.Render("2m ago") + "\n")
-	b.WriteString("  " + dim.Render("Bob    ") + secondary.Render("Re: Project update") + "  " + muted.Render("1h ago") + "\n")
-	b.WriteString("  " + dim.Render("Carol  ") + secondary.Render("Quick question") + "    " + muted.Render("3h ago") + "\n\n")
+	b.WriteString(accentBold.Render("▌ "))
+	b.WriteString(dim.Render("Alice  "))
+	b.WriteString(accent.Render("Meeting tomorrow"))
+	b.WriteString("  ")
+	b.WriteString(muted.Render("2m ago"))
+	b.WriteString("\n")
+	b.WriteString("  ")
+	b.WriteString(dim.Render("Bob    "))
+	b.WriteString(secondary.Render("Re: Project update"))
+	b.WriteString("  ")
+	b.WriteString(muted.Render("1h ago"))
+	b.WriteString("\n")
+	b.WriteString("  ")
+	b.WriteString(dim.Render("Carol  "))
+	b.WriteString(secondary.Render("Quick question"))
+	b.WriteString("    ")
+	b.WriteString(muted.Render("3h ago"))
+	b.WriteString("\n\n")
 
-	b.WriteString(accentBold.Render("Folders") + "\n")
-	b.WriteString(activeFolder.Render(" INBOX ") + "  " + secondary.Render("Sent") + "  " + secondary.Render("Trash") + "\n\n")
+	b.WriteString(accentBold.Render("Folders"))
+	b.WriteString("\n")
+	b.WriteString(activeFolder.Render(" INBOX "))
+	b.WriteString("  ")
+	b.WriteString(secondary.Render("Sent"))
+	b.WriteString("  ")
+	b.WriteString(secondary.Render("Trash"))
+	b.WriteString("\n\n")
 
-	b.WriteString(accentBold.Render("Success: ") + accent.Render("Email sent!") + "\n")
-	b.WriteString(danger.Render("Error: ") + danger.Render("Connection failed") + "\n")
-	b.WriteString(warn.Render("Update available: v2.0") + "\n")
-	b.WriteString(tip.Render("Tip: Press ? for help") + "\n")
+	b.WriteString(accentBold.Render("Success: "))
+	b.WriteString(accent.Render("Email sent!"))
+	b.WriteString("\n")
+	b.WriteString(danger.Render("Error: "))
+	b.WriteString(danger.Render("Connection failed"))
+	b.WriteString("\n")
+	b.WriteString(warn.Render("Update available: v2.0"))
+	b.WriteString("\n")
+	b.WriteString(tip.Render("Tip: Press ? for help"))
+	b.WriteString("\n")
 	b.WriteString(link.Render("https://example.com"))
 
 	// Truncate instead of wrapping so the mockup keeps its shape (and height)

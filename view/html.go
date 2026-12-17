@@ -235,6 +235,13 @@ func ghosttySupported() bool {
 	return os.Getenv("GHOSTTY_RESOURCES_DIR") != ""
 }
 
+// monstarSupported detects Monstar (github.com/rockorager/monstar), a
+// Wayland terminal built on libghostty that draws images with the Kitty
+// graphics protocol. It sets TERM=monstar and no TERM_PROGRAM.
+func monstarSupported() bool {
+	return strings.Contains(strings.ToLower(os.Getenv("TERM")), "monstar")
+}
+
 func iterm2Supported() bool {
 	termProgram := strings.ToLower(os.Getenv("TERM_PROGRAM"))
 	if termProgram == "iterm.app" {
@@ -327,12 +334,12 @@ func SixelSupported() bool {
 
 // imageProtocolSupported checks if any supported image protocol terminal is detected.
 func imageProtocolSupported() bool {
-	return sixelSupported() || kittySupported() || ghosttySupported() || iterm2Supported() ||
+	return sixelSupported() || kittySupported() || ghosttySupported() || monstarSupported() || iterm2Supported() ||
 		weztermSupported() || waystSupported() || warpSupported() || konsoleSupported() ||
 		(inTmux() && tmuxClientHasPlaceholders())
 }
 
-func debugImageProtocol(format string, args ...interface{}) {
+func debugImageProtocol(format string, args ...any) {
 	if os.Getenv("DEBUG_IMAGE_PROTOCOL") == "" && os.Getenv("DEBUG_KITTY_IMAGES") == "" {
 		return
 	}
@@ -1025,9 +1032,13 @@ func renderTable(data string, headerRows int) string {
 		for j, cell := range row {
 			padded := cell + strings.Repeat(" ", colWidths[j]-len(cell))
 			if i < headerRows {
-				out.WriteString(" " + hs.Render(padded) + " ")
+				out.WriteString(" ")
+				out.WriteString(hs.Render(padded))
+				out.WriteString(" ")
 			} else {
-				out.WriteString(" " + padded + " ")
+				out.WriteString(" ")
+				out.WriteString(padded)
+				out.WriteString(" ")
 			}
 			out.WriteString(bs.Render("│"))
 		}
@@ -1110,7 +1121,7 @@ func styleQuotedReplies(text string) string {
 	// Matches various date formats
 	onWroteRegex := regexp.MustCompile(`^On\s+(.+?),\s+(.+?)\s+wrote:$`)
 
-	for i := 0; i < len(lines); i++ {
+	for i := range lines {
 		line := lines[i]
 		trimmedLine := strings.TrimSpace(line)
 

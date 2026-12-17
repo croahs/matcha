@@ -50,10 +50,10 @@ func TestMarkReadAndUnread(t *testing.T) {
 		writeJSON(w, map[string]string{"id": "m1"})
 	})
 	p := newProvider(t)
-	if err := p.MarkAsRead(context.Background(), "INBOX", idToUID("m1")); err != nil {
+	if err := p.MarkAsRead(context.Background(), "INBOX", []uint32{idToUID("m1")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.MarkAsUnread(context.Background(), "INBOX", idToUID("m1")); err != nil {
+	if err := p.MarkAsUnread(context.Background(), "INBOX", []uint32{idToUID("m1")}); err != nil {
 		t.Fatal(err)
 	}
 	if fmt.Sprint(bodies) != "[map[isRead:true] map[isRead:false]]" {

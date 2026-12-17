@@ -78,6 +78,14 @@ func TestImagePositionsFollowWrapping(t *testing.T) {
 	}
 }
 
+func TestMonstarUsesKittyGraphics(t *testing.T) {
+	// Monstar identifies itself only through TERM.
+	useImageTerminal(t, map[string]string{"TERM": "monstar"})
+	if got := ActiveImageProtocol(); got != ImageProtocolKitty {
+		t.Fatalf("protocol = %v, want kitty", got)
+	}
+}
+
 func TestHalfBlockImagesAreInlineText(t *testing.T) {
 	useImageTerminal(t, map[string]string{"TERM": "xterm-256color", "TERM_PROGRAM": "iterm.app"})
 	if got := ActiveImageProtocol(); got != ImageProtocolHalfBlock {
@@ -96,7 +104,7 @@ func TestHalfBlockImagesAreInlineText(t *testing.T) {
 	if !strings.Contains(text, "▀") || strings.Contains(text, imageMarkerPrefix) {
 		t.Fatalf("expected inline half-block image, got %q", ansi.Strip(text))
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if ansi.StringWidth(line) > 30 {
 			t.Fatalf("image line wider than the bounds: %d", ansi.StringWidth(line))
 		}

@@ -174,7 +174,7 @@ func TestInboxClickSelectsRenderedRow(t *testing.T) {
 				openLayoutPreview(fi, tc.emails[0], "body")
 			}
 			content := fi.View().Content
-			row := rowOf(content, "Sender 5 ·")
+			row := rowOf(content, "Sender 5 ")
 			if row < 0 {
 				t.Fatalf("item not rendered:\n%s", ansi.Strip(content))
 			}
@@ -243,7 +243,7 @@ func TestFolderInboxMouseCmdsAreRunnable(t *testing.T) {
 			if split {
 				openLayoutPreview(fi, emails[0], "body")
 			}
-			row := rowOf(fi.View().Content, "Sender 3 ·")
+			row := rowOf(fi.View().Content, "Sender 3 ")
 			if row < 0 {
 				t.Fatalf("item not rendered:\n%s", ansi.Strip(fi.View().Content))
 			}
@@ -257,6 +257,14 @@ func TestFolderInboxMouseCmdsAreRunnable(t *testing.T) {
 				tea.MouseWheelMsg{X: 2, Y: 3, Button: tea.MouseWheelDown}, // folder sidebar
 				tea.MouseClickMsg{X: 135, Y: 10, Button: tea.MouseLeft},   // right edge (preview when split)
 				tea.MouseWheelMsg{X: 135, Y: 10, Button: tea.MouseWheelDown},
+				tea.MouseMotionMsg{X: x, Y: row},                             // hover a row
+				tea.MouseMotionMsg{X: 2, Y: 3},                               // hover the sidebar
+				tea.MouseClickMsg{X: x, Y: row, Button: tea.MouseLeft},       // press, then drag
+				tea.MouseMotionMsg{X: x, Y: row + 2, Button: tea.MouseLeft},  // drag over the list
+				tea.MouseMotionMsg{X: 2, Y: row + 3, Button: tea.MouseLeft},  // drag out of the pane
+				tea.MouseReleaseMsg{X: 2, Y: row + 3, Button: tea.MouseLeft}, // release elsewhere
+				tea.MouseReleaseMsg{X: x, Y: row, Button: tea.MouseLeft},     // release without a press
+				tea.MouseMotionMsg{X: 135, Y: 10, Button: tea.MouseRight},    // drag with another button
 			} {
 				_, cmd := fi.Update(msg)
 				runAll(t, cmd) // used to panic: wrapInboxCmd wrapped a nil Cmd
@@ -333,12 +341,12 @@ func TestInboxTabClickSwitchesAccount(t *testing.T) {
 		{ID: "a2", Email: "you@example.com"},
 	}
 	fi := newLayoutFolderInbox(t, []string{"INBOX"}, two, append(layoutTestEmails(3, "a1"), layoutTestEmails(3, "a2")...), 120, 30)
-	line := strings.Split(ansi.Strip(fi.View().Content), "\n")[0]
-	col := strings.Index(line, "you@example.com")
-	if col < 0 {
+	line, _, _ := strings.Cut(ansi.Strip(fi.View().Content), "\n")
+	before, _, ok := strings.Cut(line, "you@example.com")
+	if !ok {
 		t.Fatalf("tab not rendered: %q", line)
 	}
-	fi.Update(tea.MouseClickMsg{X: ansi.StringWidth(line[:col]) + 2, Y: 0, Button: tea.MouseLeft})
+	fi.Update(tea.MouseClickMsg{X: ansi.StringWidth(before) + 2, Y: 0, Button: tea.MouseLeft})
 	if got := fi.inbox.GetCurrentAccountID(); got != "a2" {
 		t.Fatalf("tab click selected account %q, want a2", got)
 	}
@@ -477,8 +485,10 @@ func TestEmailViewVisibleImagesClipToViewport(t *testing.T) {
 		t.Fatalf("got %d visible images, want only the kitty image in view", len(images))
 	}
 	img := images[0]
-	if img.Row != 3+top+2 || img.Col != 7 || img.Rows != 6 || img.SrcY != 0 || img.SrcH != 96 {
-		t.Fatalf("unclipped placement = %+v", img)
+	// The body starts at the view's left padding column, so the image does
+	// too: its column is the view's offset plus bodyLeft.
+	if img.Row != 3+top+2 || img.Col != 7+ev.bodyLeft() || img.Rows != 6 || img.SrcY != 0 || img.SrcH != 96 {
+		t.Fatalf("unclipped placement = %+v, want column %d", img, 7+ev.bodyLeft())
 	}
 
 	// Scroll so the first 4 rows of the image are above the viewport.
@@ -611,8 +621,8 @@ func TestFolderInboxMoveOverlayMouse(t *testing.T) {
 	// lists it too, so look right of the sidebar).
 	row, col := -1, -1
 	for i, line := range strings.Split(ansi.Strip(content), "\n") {
-		if idx := strings.LastIndex(line, "Receipts"); idx >= 0 {
-			if c := ansi.StringWidth(line[:idx]); c > sidebarWidth {
+		if before, _, ok := strings.CutLast(line, "Receipts"); ok {
+			if c := ansi.StringWidth(before); c > sidebarWidth {
 				row, col = i, c
 				break
 			}
@@ -622,7 +632,7 @@ func TestFolderInboxMoveOverlayMouse(t *testing.T) {
 		t.Fatalf("Receipts not in the overlay:\n%s", ansi.Strip(content))
 	}
 	fi.Update(tea.MouseClickMsg{X: col, Y: row, Button: tea.MouseLeft})
-	choices := fi.moveFolderChoices()
+	choices := fi.moveFolderChoices(fi.moveAccountID)
 	if choices[fi.moveTargetIdx] != "Receipts" {
 		t.Fatalf("click selected %q, want Receipts", choices[fi.moveTargetIdx])
 	}
@@ -648,7 +658,7 @@ func TestFolderInboxMoveOverlayMouse(t *testing.T) {
 	}
 	content = fi.View().Content
 	assertFits(t, "move overlay with many folders", content, 80, 20)
-	if want := fi.moveFolderChoices()[fi.moveTargetIdx]; rowOf(content, want) < 0 {
+	if want := fi.moveFolderChoices(fi.moveAccountID)[fi.moveTargetIdx]; rowOf(content, want) < 0 {
 		t.Fatalf("selected folder %q scrolled out of the overlay", want)
 	}
 	// Clicking outside the box closes it.

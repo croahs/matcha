@@ -85,7 +85,7 @@ func TestSplitTransportHeaders(t *testing.T) {
 	payload := []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Test\r\n" +
 		"Content-Type: text/plain\r\nMIME-Version: 1.0\r\n\r\nHello world")
 
-	header, body := splitTransportHeaders(payload)
+	header, body := SplitTransportHeaders(payload)
 
 	if got := header.Get("From"); got != "alice@example.com" {
 		t.Errorf("From = %q, want %q", got, "alice@example.com")
@@ -114,7 +114,7 @@ func TestSplitTransportHeaders(t *testing.T) {
 
 func TestSplitTransportHeadersNoSeparator(t *testing.T) {
 	payload := []byte("just a body with no headers")
-	_, body := splitTransportHeaders(payload)
+	_, body := SplitTransportHeaders(payload)
 	if !bytes.Equal(body, payload) {
 		t.Errorf("payload without separator: got %q, want %q", body, payload)
 	}
@@ -365,15 +365,15 @@ func extractSignedPartsRaw(t *testing.T, signedMsg []byte) (signedPart, sigData 
 
 	// Locate Content-Type header to retrieve the boundary.
 	// Unfold RFC 2822 header continuation lines (CRLF followed by WSP).
-	headerEnd := strings.Index(s, "\r\n\r\n")
-	if headerEnd < 0 {
+	header, body, ok := strings.Cut(s, "\r\n\r\n")
+	if !ok {
 		t.Fatal("extractSignedPartsRaw: no header/body separator")
 	}
-	unfolded := strings.ReplaceAll(s[:headerEnd], "\r\n\t", " ")
+	unfolded := strings.ReplaceAll(header, "\r\n\t", " ")
 	unfolded = strings.ReplaceAll(unfolded, "\r\n ", " ")
 
 	var boundary string
-	for _, line := range strings.Split(unfolded, "\r\n") {
+	for line := range strings.SplitSeq(unfolded, "\r\n") {
 		if strings.HasPrefix(strings.ToUpper(line), "CONTENT-TYPE:") {
 			ct := strings.TrimSpace(line[len("Content-Type:"):])
 			_, params, _ := mime.ParseMediaType(ct)
@@ -383,8 +383,6 @@ func extractSignedPartsRaw(t *testing.T, signedMsg []byte) (signedPart, sigData 
 	if boundary == "" {
 		t.Fatal("extractSignedPartsRaw: no boundary in Content-Type")
 	}
-
-	body := s[headerEnd+4:]
 
 	delim1 := "--" + boundary + "\r\n"     // start of each part
 	delim2 := "\r\n--" + boundary + "\r\n" // separator between parts
@@ -416,8 +414,8 @@ func extractSignedPartsRaw(t *testing.T, signedMsg []byte) (signedPart, sigData 
 	part2Raw := body[part2Start : part2Start+idx3]
 
 	// Strip the part 2 Content-Type header to get the bare signature block.
-	if hi := strings.Index(part2Raw, "\r\n\r\n"); hi >= 0 {
-		sigData = []byte(part2Raw[hi+4:])
+	if _, after, ok := strings.Cut(part2Raw, "\r\n\r\n"); ok {
+		sigData = []byte(after)
 	} else {
 		sigData = []byte(part2Raw)
 	}
@@ -432,4 +430,31 @@ func extractSignedPartsRaw(t *testing.T, signedMsg []byte) (signedPart, sigData 
 	}
 
 	return
+}
+
+func TestSplitTransportHeadersFolded(t *testing.T) {
+	payload := []byte("From: alice@example.com\r\nReferences: <a@x> <b@x>\r\n <c@x>\r\n\t<d@x>\r\n" +
+		"Content-Type: multipart/mixed;\r\n boundary=\"b\"\r\nMIME-Version: 1.0\r\nBroken line\r\n continued\r\n\r\nHello")
+
+	header, body := SplitTransportHeaders(payload)
+
+	if got, want := header.Get("References"), "<a@x> <b@x> <c@x>\t<d@x>"; got != want {
+		t.Errorf("References = %q, want %q", got, want)
+	}
+	if got := header.Get("From"); got != "alice@example.com" {
+		t.Errorf("From = %q", got)
+	}
+	want := "Content-Type: multipart/mixed;\r\n boundary=\"b\"\r\nMIME-Version: 1.0\r\n\r\nHello"
+	if string(body) != want {
+		t.Errorf("body part = %q, want %q", body, want)
+	}
+
+	// A header whose value starts on the next line.
+	header, _ = SplitTransportHeaders([]byte("References:\r\n <a@x>\r\n <b@x>\r\nSubject:hi\r\n\r\nHello"))
+	if got, want := header.Get("References"), "<a@x> <b@x>"; got != want {
+		t.Errorf("References = %q, want %q", got, want)
+	}
+	if got := header.Get("Subject"); got != "hi" {
+		t.Errorf("Subject = %q, want hi", got)
+	}
 }

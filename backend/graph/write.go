@@ -23,14 +23,26 @@ func (p *Provider) setRead(ctx context.Context, folder string, uid uint32, read 
 	return p.api.JSON(ctx, http.MethodPatch, messagePath(id), map[string]bool{"isRead": read}, nil)
 }
 
-// MarkAsRead marks a message read.
-func (p *Provider) MarkAsRead(ctx context.Context, folder string, uid uint32) error {
-	return p.setRead(ctx, folder, uid, true)
+// MarkAsRead marks messages read.
+func (p *Provider) MarkAsRead(ctx context.Context, folder string, uids []uint32) error {
+	return p.setReadAll(ctx, folder, uids, true)
 }
 
-// MarkAsUnread marks a message unread.
-func (p *Provider) MarkAsUnread(ctx context.Context, folder string, uid uint32) error {
-	return p.setRead(ctx, folder, uid, false)
+// MarkAsUnread marks messages unread.
+func (p *Provider) MarkAsUnread(ctx context.Context, folder string, uids []uint32) error {
+	return p.setReadAll(ctx, folder, uids, false)
+}
+
+// setReadAll sets the read state of each message in turn, going on past a
+// failure, and returns every error.
+func (p *Provider) setReadAll(ctx context.Context, folder string, uids []uint32, read bool) error {
+	var errs []error
+	for _, uid := range uids {
+		if err := p.setRead(ctx, folder, uid, read); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // DeleteEmail deletes a message. Like the IMAP expunge it replaces, it goes

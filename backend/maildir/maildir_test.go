@@ -137,7 +137,7 @@ func TestFetchEmailsNewestFirst(t *testing.T) {
 func TestFetchEmailsRespectsLimitOffset(t *testing.T) {
 	root := makeMaildir(t)
 	base := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		key := fmt.Sprintf("1700000%03d.M%dP1.host", i, i)
 		dropMessage(t, root, key, fmt.Sprintf("msg%d", i), "body", base.Add(time.Duration(i)*time.Minute))
 	}
@@ -165,7 +165,7 @@ func TestMarkAsReadAddsSeenFlag(t *testing.T) {
 		t.Fatalf("FetchEmails setup: %v / %d", err, len(emails))
 	}
 
-	if err := p.MarkAsRead(context.Background(), "INBOX", emails[0].UID); err != nil {
+	if err := p.MarkAsRead(context.Background(), "INBOX", []uint32{emails[0].UID}); err != nil {
 		t.Fatalf("MarkAsRead: %v", err)
 	}
 

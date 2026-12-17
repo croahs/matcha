@@ -50,6 +50,7 @@ const (
 	MethodExportContacts  = "ExportContacts"
 	MethodQueueEmail      = "QueueEmail"
 	MethodCancelEmail     = "CancelEmail"
+	MethodSearch          = "Search"
 )
 
 // Event type names.
@@ -146,6 +147,7 @@ type SendEmailParams struct {
 	SignPGP      bool              `json:"sign_pgp,omitempty"`
 	EncryptPGP   bool              `json:"encrypt_pgp,omitempty"`
 	PrebuiltRaw  []byte            `json:"prebuilt_raw,omitempty"`
+	DraftID      string            `json:"draft_id,omitempty"`
 }
 
 type DeleteEmailsParams struct {
@@ -213,6 +215,12 @@ type GetCachedBodyParams struct {
 
 type ExportContactsParams struct {
 	Format string `json:"format"` // "json" or "csv"
+}
+
+type SearchParams struct {
+	AccountID string `json:"account_id"`
+	Folder    string `json:"folder"`
+	Query     string `json:"query"`
 }
 
 // Event data types.

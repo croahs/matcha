@@ -361,10 +361,12 @@ func SearchContactsForAccount(query, accountID string) []Contact {
 	}
 
 	var matches []Contact
+	allAccounts := false
 
 	// Add mailing lists to matches if they match the query
 	cfg, err := LoadConfig()
 	if err == nil {
+		allAccounts = cfg.SuggestContactsFromAllAccounts
 		for _, list := range cfg.MailingLists {
 			if strings.Contains(strings.ToLower(list.Name), query) {
 				// Convert mailing list to a virtual contact. Addresses are
@@ -386,24 +388,47 @@ func SearchContactsForAccount(query, accountID string) []Contact {
 		}
 	}
 
-	for _, c := range cache.Contacts {
-		if strings.Contains(strings.ToLower(c.Email), query) ||
-			strings.Contains(strings.ToLower(c.Name), query) {
-			if _, ok := contactUsageForAccount(c, accountID); ok {
-				matches = append(matches, c)
-			}
-		}
+	// Contacts used with the sending account are offered. When
+	// SuggestContactsFromAllAccounts is on, contacts from other accounts
+	// follow, ranked by overall use.
+	type ranked struct {
+		contact  Contact
+		own      bool
+		useCount int
+		lastUsed time.Time
 	}
-
-	// Sort by use count (most used first), then by last used
-	sort.Slice(matches, func(i, j int) bool {
-		left, _ := contactUsageForAccount(matches[i], accountID)
-		right, _ := contactUsageForAccount(matches[j], accountID)
-		if left.UseCount != right.UseCount {
-			return left.UseCount > right.UseCount
+	rankedMatches := make([]ranked, 0, len(matches))
+	for _, m := range matches {
+		own, _ := contactUsageForAccount(m, accountID)
+		rankedMatches = append(rankedMatches, ranked{contact: m, own: true, useCount: own.UseCount, lastUsed: own.LastUsed})
+	}
+	for _, c := range cache.Contacts {
+		if !strings.Contains(strings.ToLower(c.Email), query) &&
+			!strings.Contains(strings.ToLower(c.Name), query) {
+			continue
 		}
-		return left.LastUsed.After(right.LastUsed)
+		usage, own := contactUsageForAccount(c, accountID)
+		if !own {
+			if !allAccounts {
+				continue
+			}
+			usage, _ = contactUsageForAccount(c, "")
+		}
+		rankedMatches = append(rankedMatches, ranked{contact: c, own: own, useCount: usage.UseCount, lastUsed: usage.LastUsed})
+	}
+	sort.SliceStable(rankedMatches, func(i, j int) bool {
+		if rankedMatches[i].own != rankedMatches[j].own {
+			return rankedMatches[i].own
+		}
+		if rankedMatches[i].useCount != rankedMatches[j].useCount {
+			return rankedMatches[i].useCount > rankedMatches[j].useCount
+		}
+		return rankedMatches[i].lastUsed.After(rankedMatches[j].lastUsed)
 	})
+	matches = make([]Contact, 0, len(rankedMatches))
+	for _, r := range rankedMatches {
+		matches = append(matches, r.contact)
+	}
 
 	// Limit to 5 suggestions
 	if len(matches) > 5 {
@@ -597,26 +622,50 @@ func removeAccountFromContactsCache(accountID string) error {
 
 // --- Drafts Cache ---
 
+// ForwardedAttachment is an attachment carried over from a forwarded email.
+// Data is held in memory so the draft survives without the original file.
+type ForwardedAttachment struct {
+	Filename  string `json:"filename"`
+	MIMEType  string `json:"mime_type,omitempty"`
+	ContentID string `json:"content_id,omitempty"` // without angle brackets; set together with Inline
+	Inline    bool   `json:"inline,omitempty"`
+	Data      []byte `json:"data,omitempty"`
+	// Err is set when the attachment could not be loaded from the server.
+	// Sending is blocked until it is removed or the forward is retried.
+	Err string `json:"err,omitempty"`
+}
+
+// ForwardedMessage is the original message appended to a forward. It is kept
+// out of the editable body so its HTML is not run through Markdown.
+type ForwardedMessage struct {
+	HeaderHTML  string                `json:"header_html"`
+	HeaderText  string                `json:"header_text"`
+	HTML        string                `json:"html,omitempty"` // original HTML body, or the escaped plain-text body
+	Text        string                `json:"text,omitempty"` // plain-text version of the original
+	Attachments []ForwardedAttachment `json:"attachments,omitempty"`
+}
+
 // Draft stores a saved email draft.
 type Draft struct {
-	ID              string    `json:"id"`
-	To              string    `json:"to"`
-	Cc              string    `json:"cc,omitempty"`
-	Bcc             string    `json:"bcc,omitempty"`
-	Subject         string    `json:"subject"`
-	Body            string    `json:"body"`
-	AttachmentPaths []string  `json:"attachment_paths,omitempty"`
-	AccountID       string    `json:"account_id"`
-	FromOverride    string    `json:"from_override,omitempty"`
-	InReplyTo       string    `json:"in_reply_to,omitempty"`
-	References      []string  `json:"references,omitempty"`
-	QuotedText      string    `json:"quoted_text,omitempty"`
-	SignSMIME       bool      `json:"sign_smime,omitempty"`
-	EncryptSMIME    bool      `json:"encrypt_smime,omitempty"`
-	SignPGP         bool      `json:"sign_pgp,omitempty"`
-	EncryptPGP      bool      `json:"encrypt_pgp,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              string            `json:"id"`
+	To              string            `json:"to"`
+	Cc              string            `json:"cc,omitempty"`
+	Bcc             string            `json:"bcc,omitempty"`
+	Subject         string            `json:"subject"`
+	Body            string            `json:"body"`
+	AttachmentPaths []string          `json:"attachment_paths,omitempty"`
+	AccountID       string            `json:"account_id"`
+	FromOverride    string            `json:"from_override,omitempty"`
+	InReplyTo       string            `json:"in_reply_to,omitempty"`
+	References      []string          `json:"references,omitempty"`
+	QuotedText      string            `json:"quoted_text,omitempty"`
+	SignSMIME       bool              `json:"sign_smime,omitempty"`
+	EncryptSMIME    bool              `json:"encrypt_smime,omitempty"`
+	SignPGP         bool              `json:"sign_pgp,omitempty"`
+	EncryptPGP      bool              `json:"encrypt_pgp,omitempty"`
+	Forwarded       *ForwardedMessage `json:"forwarded,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
 // DraftsCache stores all saved drafts.
@@ -811,6 +860,9 @@ type CachedAttachment struct {
 	IsSMIMESignature bool   `json:"is_smime_signature,omitempty"`
 	SMIMEVerified    bool   `json:"smime_verified,omitempty"`
 	IsSMIMEEncrypted bool   `json:"is_smime_encrypted,omitempty"`
+	IsPGPSignature   bool   `json:"is_pgp_signature,omitempty"`
+	PGPVerified      bool   `json:"pgp_verified,omitempty"`
+	IsPGPEncrypted   bool   `json:"is_pgp_encrypted,omitempty"`
 	IsCalendarInvite bool   `json:"is_calendar_invite,omitempty"`
 	CalendarData     []byte `json:"calendar_data,omitempty"` // Raw .ics data for calendar invites
 	Data             []byte `json:"data,omitempty"`          // Decoded payload for inline attachments (e.g. CID images)

@@ -145,7 +145,8 @@ func fetchFlaggedEmails(account *config.Account, mailbox string, limit uint32) (
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close() //nolint:errcheck
+	// fetchEmailsByUID may replace c with a new connection: close the last one.
+	defer func() { _ = c.Close() }()
 	if _, err := c.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
 		return nil, err
 	}
@@ -157,7 +158,7 @@ func fetchFlaggedEmails(account *config.Account, mailbox string, limit uint32) (
 	for _, uid := range res.AllUIDs() {
 		uids = append(uids, uint32(uid))
 	}
-	emails, _, err := fetchEmailsByUID(c, account, mailbox, uids)
+	emails, _, err := fetchEmailsByUID(&c, account, mailbox, uids)
 	if err != nil {
 		return nil, err
 	}

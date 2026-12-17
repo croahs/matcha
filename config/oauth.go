@@ -35,7 +35,7 @@ func OAuthProviderFor(a *Account) string {
 
 // OAuthScriptPath returns the path to the OAuth2 Python helper script.
 // The script is embedded in the binary and extracted to ~/.config/matcha/oauth/
-// on first use.
+// on first use, and replaced whenever it differs from the embedded version.
 func OAuthScriptPath() (string, error) {
 	dir, err := configDir()
 	if err != nil {
@@ -45,16 +45,16 @@ func OAuthScriptPath() (string, error) {
 	scriptDir := filepath.Join(dir, "oauth")
 	scriptPath := filepath.Join(scriptDir, "oauth.py")
 
-	// Keep the script in sync with the binary. Token fetches run concurrently
-	// and execute this file, so only replace it when it differs, and
-	// atomically: a truncate-and-write lets python3 run a half-written script.
-	if current, err := os.ReadFile(scriptPath); err == nil && bytes.Equal(current, embeddedOAuthScript) {
-		return scriptPath, nil
-	}
 	if err := os.MkdirAll(scriptDir, 0700); err != nil {
 		return "", fmt.Errorf("could not create oauth directory: %w", err)
 	}
-	if err := writeFileAtomic(scriptPath, embeddedOAuthScript, 0700); err != nil {
+
+	// This runs on every token request, possibly while another request is
+	// executing the script, so don't touch a script that is already current.
+	if current, err := os.ReadFile(scriptPath); err == nil && bytes.Equal(current, embeddedOAuthScript) {
+		return scriptPath, nil
+	}
+	if err := writeOAuthScript(scriptPath); err != nil {
 		return "", fmt.Errorf("could not extract oauth script: %w", err)
 	}
 
@@ -68,6 +68,16 @@ var ErrSignInRequired = errors.New("oauth2: sign-in required")
 
 // exitSignIn is the helper script's exit code for ErrSignInRequired.
 const exitSignIn = 3
+
+// writeOAuthScript installs the embedded script at path atomically. Truncating
+// the file in place would let a concurrent python3 read it empty, exit 0 and
+// print no token.
+func writeOAuthScript(path string) error {
+	if err := writeFileAtomic(path, embeddedOAuthScript, 0700); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0700) // #nosec G302 -- ensure stale non-executable script becomes executable
+}
 
 // GetOAuth2Token retrieves a fresh OAuth2 access token for the account by
 // invoking the Python helper script. The script handles token refresh
@@ -159,10 +169,15 @@ func RunOAuth2Flow(email, provider, clientID, clientSecret string, onOutput func
 	scanner := bufio.NewScanner(stderr)
 	for scanner.Scan() {
 		line := scanner.Text()
-		stderrBuf.WriteString(line + "\n")
+		stderrBuf.WriteString(line)
+		stderrBuf.WriteString("\n")
 		if onOutput != nil {
 			onOutput(line)
 		}
+	}
+	if scanner.Err() != nil {
+		// Drain the rest so the script never blocks on a full stderr pipe.
+		_, _ = io.Copy(&stderrBuf, stderr)
 	}
 	if err := cmd.Wait(); err != nil {
 		if stderrBuf.Len() > 0 {

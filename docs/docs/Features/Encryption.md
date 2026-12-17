@@ -38,7 +38,7 @@ Encryption is powered by [**go-secretbox**](https://github.com/floatpane/go-secr
 ## Enabling Encryption
 
 1. Open **Settings** from the main menu.
-2. Select **Encryption: OFF**.
+2. Select **App Encryption**.
 3. Enter a password and confirm it.
 4. Press **Enable Encryption**.
 
@@ -46,23 +46,15 @@ All existing data files will be encrypted immediately. On next launch, matcha wi
 
 ## Unlocking Matcha
 
-When encryption is enabled, matcha shows a lock screen on startup:
+When encryption is enabled, matcha shows a lock screen on startup: the Matcha logo above a card titled **Matcha is locked** with a password field, and `enter: unlock • ctrl+c: quit` along the bottom.
 
-```
-matcha is locked
-
-> ********
-
-enter: unlock | ctrl+c: quit
-```
-
-Enter your password to decrypt and proceed. If the password is wrong, you'll see an error and can try again.
+Enter your password to decrypt and proceed. If the password is wrong, you'll see an error under the card and can try again.
 
 ## Disabling Encryption
 
 1. Open **Settings** from the main menu.
-2. Select **Encryption: ON**.
-3. Confirm with **y** when prompted.
+2. Select **App Encryption** and press `enter` to turn encryption off.
+3. Confirm with **y** when asked **Disable encryption?**
 
 All files will be decrypted back to plain JSON, account passwords will be restored to the OS keyring, and the `secure.meta` file will be removed.
 
@@ -70,5 +62,6 @@ All files will be decrypted back to plain JSON, account passwords will be restor
 
 - **If you forget your password, your data cannot be recovered.** There is no reset mechanism.
 - The encryption protects data at rest. Once unlocked, data is decrypted in memory for the session.
+- The background daemon never gets your password, so it cannot read encrypted data. While encryption is on, matcha syncs mail itself and the daemon stops; there is no background sync or new-mail notification while matcha is closed.
 - PGP keys and S/MIME certificates referenced by path in your config are not encrypted by matcha (they are external files managed by you).
 - OAuth2 tokens are managed separately and are not covered by this encryption.
