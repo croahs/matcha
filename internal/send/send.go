@@ -200,13 +200,41 @@ func SendEmailCmd(deps *Dependencies, msg tui.SendEmailMsg) tea.Cmd {
 			}
 		}
 
-		jobID, err := deps.Service.QueueEmail(account.ID, recipients, cc, bcc, msg.Subject, body, htmlBody, images, attachments, msg.InReplyTo, msg.References, msg.SignSMIME, msg.EncryptSMIME, false, false, delaySeconds, prebuiltRaw, msg.DraftID, msg.ServerDraft)
+		jobID, err := deps.Service.QueueEmail(account.ID, recipients, cc, bcc, msg.Subject, body, htmlBody, images, attachments, msg.InReplyTo, msg.References, msg.SignSMIME, msg.EncryptSMIME, false, false, delaySeconds, prebuiltRaw, unsentDraft(msg), msg.ServerDraft)
 		if err != nil {
 			log.Printf("Failed to queue email: %v", err)
 			return tui.EmailResultMsg{Err: err}
 		}
 
 		return tui.EmailQueuedMsg{JobID: jobID, DelaySeconds: delaySeconds}
+	}
+}
+
+// unsentDraft is the email as a local draft under its draft ID, for the
+// daemon to save if delivery fails. Emails without a draft ID (a patch
+// series) get none.
+func unsentDraft(msg tui.SendEmailMsg) *config.Draft {
+	if msg.DraftID == "" {
+		return nil
+	}
+	return &config.Draft{
+		ID:              msg.DraftID,
+		To:              msg.To,
+		Cc:              msg.Cc,
+		Bcc:             msg.Bcc,
+		Subject:         msg.Subject,
+		Body:            msg.Body,
+		AttachmentPaths: msg.AttachmentPaths,
+		AccountID:       msg.AccountID,
+		FromOverride:    msg.FromOverride,
+		InReplyTo:       msg.InReplyTo,
+		References:      msg.References,
+		QuotedText:      msg.QuotedText,
+		Forwarded:       msg.Forwarded,
+		SignSMIME:       msg.SignSMIME,
+		EncryptSMIME:    msg.EncryptSMIME,
+		SignPGP:         msg.SignPGP,
+		EncryptPGP:      msg.EncryptPGP,
 	}
 }
 

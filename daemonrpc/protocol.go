@@ -1,6 +1,10 @@
 package daemonrpc
 
-import udsrpc "github.com/floatpane/go-uds-jsonrpc"
+import (
+	udsrpc "github.com/floatpane/go-uds-jsonrpc"
+
+	"github.com/floatpane/matcha/config"
+)
 
 // Wire-level message types and the discriminating decoder live in the shared
 // go-uds-jsonrpc library. They are aliased here so matcha code keeps using the
@@ -148,6 +152,9 @@ type SendEmailParams struct {
 	EncryptPGP   bool              `json:"encrypt_pgp,omitempty"`
 	PrebuiltRaw  []byte            `json:"prebuilt_raw,omitempty"`
 	DraftID      string            `json:"draft_id,omitempty"`
+	// Draft is the email as the composer holds it; the daemon saves it
+	// with the local drafts if delivery fails, so nothing is lost.
+	Draft *config.Draft `json:"draft,omitempty"`
 	// ServerDraft is the server copy of the draft this email was written
 	// from; the daemon deletes it once the email is delivered.
 	ServerDraft *ServerDraftRef `json:"server_draft,omitempty"`
@@ -252,6 +259,8 @@ type SendFailedEvent struct {
 	AccountID string `json:"account_id"`
 	Subject   string `json:"subject"`
 	Error     string `json:"error"`
+	// DraftSaved reports that the email was saved with the local drafts.
+	DraftSaved bool `json:"draft_saved,omitempty"`
 }
 
 type SyncCompleteEvent struct {

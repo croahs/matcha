@@ -251,13 +251,17 @@ func (f *fakeService) Unsubscribe(account, folder string) error {
 	f.unsubs = append(f.unsubs, account+"/"+folder)
 	return nil
 }
-func (f *fakeService) QueueEmail(_ string, _, _, _ []string, _, _, _ string, _, _ map[string][]byte, _ string, _ []string, _, _, _, _ bool, _ int, _ []byte, draftID string, serverDraft *daemonrpc.ServerDraftRef) (string, error) {
+func (f *fakeService) QueueEmail(_ string, _, _, _ []string, _, _, _ string, _, _ map[string][]byte, _ string, _ []string, _, _, _, _ bool, _ int, _ []byte, draft *config.Draft, serverDraft *daemonrpc.ServerDraftRef) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.queueErr != nil {
 		return "", f.queueErr
 	}
 	f.queued++
+	var draftID string
+	if draft != nil {
+		draftID = draft.ID
+	}
 	f.draftIDs = append(f.draftIDs, draftID)
 	f.serverDrafts = append(f.serverDrafts, serverDraft)
 	return "job", nil

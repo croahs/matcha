@@ -186,3 +186,27 @@ func TestLateHeadResultIsDropped(t *testing.T) {
 		}
 	}
 }
+
+// A delivery the daemon gave up on says whether the email is waiting in
+// Drafts, so the user knows where to send it again from.
+func TestDaemonSendFailedSaysWhereTheEmailIs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		saved bool
+		want  string
+	}{
+		"saved":     {true, `Email "Hello" was not sent: 550 rejected. It is saved in Drafts`},
+		"not saved": {false, `Email "Hello" was not sent: 550 rejected`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useFreshHome(t)
+			m := newFetchTestModel(t)
+			ev := daemonEvent(t, daemonrpc.EventSendFailed, daemonrpc.SendFailedEvent{
+				JobID: "job-1", Subject: "Hello", Error: "550 rejected", DraftSaved: tc.saved,
+			})
+			m.handleDaemonEvent(ev)
+			if !m.showErrorNotif || m.errorToast.Message != tc.want {
+				t.Errorf("toast = %v %q, want %q", m.showErrorNotif, m.errorToast.Message, tc.want)
+			}
+		})
+	}
+}

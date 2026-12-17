@@ -112,8 +112,8 @@ func (s *StartingService) MarkUnread(accountID, folder string, uids []uint32) er
 	return s.wait().MarkUnread(accountID, folder, uids)
 }
 
-func (s *StartingService) QueueEmail(accountID string, to, cc, bcc []string, subject, body, htmlBody string, images map[string][]byte, attachments map[string][]byte, inReplyTo string, references []string, signSMIME, encryptSMIME, signPGP, encryptPGP bool, delaySeconds int, prebuiltRaw []byte, draftID string, serverDraft *daemonrpc.ServerDraftRef) (string, error) {
-	return s.wait().QueueEmail(accountID, to, cc, bcc, subject, body, htmlBody, images, attachments, inReplyTo, references, signSMIME, encryptSMIME, signPGP, encryptPGP, delaySeconds, prebuiltRaw, draftID, serverDraft)
+func (s *StartingService) QueueEmail(accountID string, to, cc, bcc []string, subject, body, htmlBody string, images map[string][]byte, attachments map[string][]byte, inReplyTo string, references []string, signSMIME, encryptSMIME, signPGP, encryptPGP bool, delaySeconds int, prebuiltRaw []byte, draft *config.Draft, serverDraft *daemonrpc.ServerDraftRef) (string, error) {
+	return s.wait().QueueEmail(accountID, to, cc, bcc, subject, body, htmlBody, images, attachments, inReplyTo, references, signSMIME, encryptSMIME, signPGP, encryptPGP, delaySeconds, prebuiltRaw, draft, serverDraft)
 }
 
 func (s *StartingService) CancelEmail(jobID string) error {

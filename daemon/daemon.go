@@ -626,21 +626,31 @@ func (d *Daemon) processOutbox(ctx context.Context) {
 	}
 }
 
-// reportSendFailure logs a failed outbox delivery and tells connected
-// clients, which otherwise keep showing the email as sent.
+// reportSendFailure logs a failed outbox delivery, saves the email with the
+// local drafts so it can be sent again, and tells connected clients, which
+// otherwise keep showing the email as sent.
 func (d *Daemon) reportSendFailure(entry *OutboxEntry, err error) {
 	log.Printf("daemon: outbox send failed for %s: %v", entry.ID, err)
+	saved := false
+	if draft := entry.Params.Draft; draft != nil && draft.ID != "" {
+		if serr := config.SaveDraft(*draft); serr != nil {
+			log.Printf("daemon: save draft of unsent email %s: %v", entry.ID, serr)
+		} else {
+			saved = true
+		}
+	}
 	d.broadcastEvent(daemonrpc.EventSendFailed, daemonrpc.SendFailedEvent{
-		JobID:     entry.ID,
-		AccountID: entry.Params.AccountID,
-		Subject:   entry.Params.Subject,
-		Error:     err.Error(),
+		JobID:      entry.ID,
+		AccountID:  entry.Params.AccountID,
+		Subject:    entry.Params.Subject,
+		Error:      err.Error(),
+		DraftSaved: saved,
 	})
 }
 
 // sendOutboxEntry delivers entry. Success or failure, the email is done with
-// the outbox afterwards: a failure is reported to the clients and the draft
-// stays, so the user can send it again.
+// the outbox afterwards: a failure is reported to the clients and the email
+// is kept as a draft, so the user can send it again.
 func (d *Daemon) sendOutboxEntry(entry *OutboxEntry) {
 	defer removeOutboxEntry(entry.ID)
 	defer func() {

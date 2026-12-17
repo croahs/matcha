@@ -774,7 +774,11 @@ func (m *Model) handleDaemonEvent(event *daemonrpc.Event) []tea.Cmd {
 	case daemonrpc.EventSendFailed:
 		var ev daemonrpc.SendFailedEvent
 		if err := json.Unmarshal(event.Data, &ev); err == nil {
-			cmds = append(cmds, m.showErrorCmd(fmt.Sprintf("Email %q was not sent: %s", ev.Subject, ev.Error)))
+			text := fmt.Sprintf("Email %q was not sent: %s", ev.Subject, ev.Error)
+			if ev.DraftSaved {
+				text += ". It is saved in Drafts"
+			}
+			cmds = append(cmds, m.showErrorCmd(text))
 		}
 	case daemonrpc.EventSyncComplete:
 		var ev daemonrpc.SyncCompleteEvent
