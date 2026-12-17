@@ -280,12 +280,17 @@ func TestOutbox_FileGoesRightAfterDelivery(t *testing.T) {
 type draftProvider struct {
 	backend.Provider
 	mu      sync.Mutex
+	fails   int // deletes to fail before one succeeds
 	deleted []string
 }
 
 func (p *draftProvider) DeleteEmails(_ context.Context, folder string, uids []uint32) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.fails > 0 {
+		p.fails--
+		return errors.New("connection reset")
+	}
 	p.deleted = append(p.deleted, fmt.Sprintf("%s/%v", folder, uids))
 	return nil
 }
@@ -422,5 +427,36 @@ func TestOutbox_CancelledEmailKeepsServerDraft(t *testing.T) {
 	}
 	if got := p.deletes(); len(got) != 0 {
 		t.Errorf("server draft of a cancelled email deleted: %v", got)
+	}
+}
+
+// A delete that fails right after delivery is tried again, so a passing
+// error does not leave the server draft behind; one that keeps failing
+// gives up after a few tries.
+func TestOutbox_ServerDraftDeleteIsRetried(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fails       int
+		wantDeleted []string
+	}{
+		"passing error": {2, []string{"Drafts/[7]"}},
+		"lasting error": {3, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateOutbox(t)
+			d := newOutboxDaemon(t)
+			p, _ := useDraftProvider(t, d)
+			p.fails = tc.fails
+			orig := serverDraftRetryWait
+			t.Cleanup(func() { serverDraftRetryWait = orig })
+			serverDraftRetryWait = 0
+			id := queueServerDraftEmail(t, d, 0)
+			stubDelivery(t, func(daemonrpc.SendEmailParams) error { return nil })
+
+			d.sendOutboxEntry(outboxEntry(d, id))
+
+			if got := p.deletes(); !slices.Equal(got, tc.wantDeleted) {
+				t.Errorf("server deletes = %v, want %v", got, tc.wantDeleted)
+			}
+		})
 	}
 }

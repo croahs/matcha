@@ -681,28 +681,43 @@ func (d *Daemon) sendOutboxEntry(entry *OutboxEntry) {
 }
 
 // deleteServerDraft removes the server copy of the draft a delivered email
-// was written from, then syncs its folder so clients drop it from view.
+// was written from, then syncs its folder so clients drop it from view. A
+// failed delete is tried again, so a passing network error does not leave
+// the draft behind.
 func (d *Daemon) deleteServerDraft(entry *OutboxEntry) {
 	ref := entry.Params.ServerDraft
 	if ref == nil {
 		return
 	}
-	p, err := d.getProvider(ref.AccountID)
-	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), mutateTimeout)
-		err = p.DeleteEmails(ctx, ref.Folder, []uint32{ref.UID})
-		cancel()
+	var err error
+	for attempt := range serverDraftAttempts {
+		if attempt > 0 {
+			time.Sleep(serverDraftRetryWait)
+		}
+		var p backend.Provider
+		if p, err = d.getProvider(ref.AccountID); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), mutateTimeout)
+			err = p.DeleteEmails(ctx, ref.Folder, []uint32{ref.UID})
+			cancel()
+		}
+		if err == nil {
+			syncFolder(d, ref.AccountID, ref.Folder)
+			return
+		}
+		log.Printf("daemon: delete server draft after send of %s (attempt %d): %v", entry.ID, attempt+1, err)
 	}
-	if err != nil {
-		log.Printf("daemon: delete server draft after send of %s: %v", entry.ID, err)
-		return
-	}
-	syncFolder(d, ref.AccountID, ref.Folder)
 }
 
-// syncFolder refreshes a folder's cache and tells subscribed clients; tests
-// replace it to avoid the network.
-var syncFolder = (*Daemon).fetchAndCache
+const serverDraftAttempts = 3
+
+var (
+	// serverDraftRetryWait is the pause between delete attempts; tests
+	// shorten it.
+	serverDraftRetryWait = 30 * time.Second
+	// syncFolder refreshes a folder's cache and tells subscribed clients;
+	// tests replace it to avoid the network.
+	syncFolder = (*Daemon).fetchAndCache
+)
 
 // appendToSent copies a sent email to the account's Sent folder; tests
 // replace it to avoid the network.

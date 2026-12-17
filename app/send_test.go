@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/floatpane/matcha/config"
 	"github.com/floatpane/matcha/daemonclient"
@@ -149,8 +150,11 @@ func (f *fakeService) deletes() []string {
 // server and handed the server draft to the daemon with the email.
 func assertServerDraftLeftToDaemon(t *testing.T, fake *fakeService, ref tui.ServerDraftRef, when string) {
 	t.Helper()
-	if got := fake.deletes(); len(got) != 0 {
-		t.Fatalf("the server draft was deleted %s, before the daemon delivered the email: %v", when, got)
+	// The app used to delete in a goroutine of its own: give one time to run.
+	for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if got := fake.deletes(); len(got) != 0 {
+			t.Fatalf("the server draft was deleted %s, before the daemon delivered the email: %v", when, got)
+		}
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
