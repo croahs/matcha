@@ -609,9 +609,9 @@ func (m *EmailView) handleEmailBodyKey(msg tea.KeyPressMsg) (bool, func() (tea.M
 		}
 	case kb.Email.EditDraft:
 		if m.isDraft {
-			email := m.email
+			email, folder := m.email, m.folder
 			return true, func() (tea.Model, tea.Cmd) {
-				return m, func() tea.Msg { return EditServerDraftMsg{Email: email} }
+				return m, func() tea.Msg { return EditServerDraftMsg{Email: email, Folder: folder} }
 			}
 		}
 	case kb.Email.ToggleImages:

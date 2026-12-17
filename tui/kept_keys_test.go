@@ -6,6 +6,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/floatpane/matcha/config"
 	"github.com/floatpane/matcha/fetcher"
+	"github.com/floatpane/matcha/view"
 )
 
 // pressEmailKey sends a key to an email view and returns the message its
@@ -42,7 +43,47 @@ func TestEmailViewEditDraftKey(t *testing.T) {
 		}
 	}
 	v.SetDraft(true)
-	if _, ok := pressEmailKey(t, v, 'e').(EditServerDraftMsg); !ok {
-		t.Fatal("e on a draft did not ask to edit it")
+	v.SetFolder("Drafts")
+	if msg, ok := pressEmailKey(t, v, 'e').(EditServerDraftMsg); !ok || msg.Folder != "Drafts" {
+		t.Fatalf("e on a draft gave %#v, want EditServerDraftMsg from Drafts", msg)
+	}
+}
+
+// hasHint reports whether hints holds one with this description.
+func hasHint(hints []keyHint, desc string) bool {
+	for _, h := range hints {
+		if h.Desc == desc {
+			return true
+		}
+	}
+	return false
+}
+
+// p steps to the previous email, so the footer offers no patch on p; a
+// patch key of its own is offered.
+func TestEmailViewPatchHintOnlyOnReachableKey(t *testing.T) {
+	setKeybinds(t, func(_ *config.KeybindsConfig) {})
+	v := helpEmailView(fetcher.Email{Body: "hello"})
+	v.isPatch, v.patchInfo = true, &view.PatchInfo{HasDiff: true}
+	if hasHint(v.hintsFor(false), "apply patch") {
+		t.Fatal("footer offers apply patch on p, which steps to the previous email")
+	}
+	setKeybinds(t, func(kb *config.KeybindsConfig) { kb.Email.ApplyPatch = "A" })
+	if !hasHint(v.hintsFor(false), "apply patch") {
+		t.Fatal("footer hides apply patch on its own key")
+	}
+}
+
+// The email pane of a split reply opens links, and its footer says so.
+func TestReplyPaneShowsOpenLinkHint(t *testing.T) {
+	setKeybinds(t, func(_ *config.KeybindsConfig) {})
+	v := helpEmailView(fetcher.Email{Body: "hello"})
+	v.readOnly = true
+	if hasHint(v.hintsFor(false), "open link") {
+		t.Fatal("open link offered on an email without links")
+	}
+	v.links = []view.Link{{URL: "https://example.com"}}
+	if !hasHint(v.hintsFor(false), "open link") {
+		t.Fatal("reply pane hides open link on an email with links")
 	}
 }

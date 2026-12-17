@@ -2056,9 +2056,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 
 	case tui.FolderEmailsFetchedMsg:
 		// A head fetch arrives ahead of the full fetch it belongs to, which
-		// still runs.
+		// still runs. One that loses the race is dropped: the full result
+		// may already have released an action's hold on mail the head
+		// still lists.
 		var followUp tea.Cmd
-		if !msg.Partial {
+		if msg.Partial {
+			if _, running := m.fetchStarted[msg.FolderName]; !running {
+				return m, nil
+			}
+		} else {
 			followUp = m.folderFetched(msg.FolderName)
 		}
 		if m.folderInbox == nil {
@@ -2377,7 +2383,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		}
 		return m, tea.Batch(
 			m.showInfoCmd("Opening draft…"),
-			loadServerDraftCmd(*account, msg.Email, m.folderName()),
+			loadServerDraftCmd(*account, msg.Email, cmp.Or(msg.Folder, m.folderName())),
 		)
 
 	case tui.ServerDraftReadyMsg:
@@ -2441,8 +2447,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 			emailIndex := m.store.GetEmailIndex(email.UID, email.AccountID)
 			sz := m.currentWindowSize()
 			emailView := tui.NewEmailView(email, emailIndex, sz.Width, sz.Height, mailbox, m.config.DisableImages)
-			emailView.SetDraft(isDraftsFolder(m.folderName()))
-			emailView.SetFolder(previewPane.GetFolder())
+			folder := cmp.Or(previewPane.GetFolder(), m.folderName())
+			emailView.SetDraft(isDraftsFolder(folder))
+			emailView.SetFolder(folder)
 			emailView.SetDateFormat(m.config.GetDateFormat())
 			emailView.SetAutoLoadRemoteImages(m.config.AutoLoadRemoteImages)
 			m.current = emailView

@@ -641,6 +641,8 @@ type ServerDraftRef struct {
 // composer.
 type EditServerDraftMsg struct {
 	Email fetcher.Email
+	// Folder is the drafts folder the email was opened from.
+	Folder string
 }
 
 // ServerDraftReadyMsg carries a server draft converted for the composer, with

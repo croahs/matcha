@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/floatpane/matcha/config"
 	"github.com/floatpane/matcha/daemonrpc"
+	"github.com/floatpane/matcha/fetcher"
 	"github.com/floatpane/matcha/tui"
 )
 
@@ -164,5 +165,24 @@ func TestQueuedRefreshKeepsIndicatorUntilFollowUpReturns(t *testing.T) {
 	m.Update(tui.FolderEmailsFetchedMsg{FolderName: "INBOX"})
 	if refreshing(m) {
 		t.Fatal("refresh indicator still on after the last fetch returned")
+	}
+}
+
+// A head result that arrives after its full result is dropped: the full
+// result may already have released an action's hold on mail the head lists.
+func TestLateHeadResultIsDropped(t *testing.T) {
+	useFreshHome(t)
+	useFetchRecorder(t)
+	m := newFetchTestModel(t)
+	started(m.fetchFolder("INBOX"))
+
+	kept := fetcher.Email{UID: 1, AccountID: "a", Subject: "kept"}
+	gone := fetcher.Email{UID: 2, AccountID: "a", Subject: "archived"}
+	m.Update(tui.FolderEmailsFetchedMsg{FolderName: "INBOX", Emails: []fetcher.Email{kept}})
+	m.Update(tui.FolderEmailsFetchedMsg{FolderName: "INBOX", Emails: []fetcher.Email{kept, gone}, Partial: true})
+	for _, e := range m.store.FolderEmails["INBOX"] {
+		if e.UID == gone.UID {
+			t.Fatal("a late head result put mail back that the full result did not list")
+		}
 	}
 }

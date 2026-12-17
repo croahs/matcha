@@ -102,6 +102,9 @@ func (m *EmailView) hintsFor(attachmentsFocused bool) []keyHint {
 		if m.imagesSupported {
 			entries = append(entries, helpItem("", kbKey(kb.Email.ToggleImages, "i"), "toggle images"))
 		}
+		if len(m.links) > 0 && kb.Email.OpenLink != "" {
+			entries = append(entries, helpItem("", kb.Email.OpenLink, "open link"))
+		}
 		return hintsFromEntries(entries)
 	}
 	hints := m.remoteImageHints()
@@ -144,8 +147,10 @@ func (m *EmailView) actionEntries() []helpEntry {
 	if !m.isPreviewMode {
 		entries = append(entries, helpItem(emailBackIcon, kbKey(kb.Global.Cancel, "esc"), "back to inbox"))
 	}
-	if m.isPatch && m.patchInfo != nil && m.patchInfo.HasDiff {
-		entries = append(entries, helpItem(emailApplyPatchIcon, kbKey(kb.Email.ApplyPatch, "p"), "apply patch"))
+	// n and p step between emails before any bound key is looked at, so a
+	// patch key on either of them never applies the patch.
+	if patchKey := kbKey(kb.Email.ApplyPatch, "p"); m.isPatch && m.patchInfo != nil && m.patchInfo.HasDiff && patchKey != "n" && patchKey != "p" {
+		entries = append(entries, helpItem(emailApplyPatchIcon, patchKey, "apply patch"))
 	}
 	return append(entries, helpItem(emailSendPatchIcon, kbKey(kb.Email.SendPatch, "P"), "send patch"))
 }
