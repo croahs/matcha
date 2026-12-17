@@ -1556,11 +1556,6 @@ func (m *Model) quit() tea.Cmd {
 	if composer := getCurrentComposer(m.current); composer != nil && composer.HasContent() {
 		m.saveDraftOnQuit(composer)
 	}
-	if m.pendingJobID != "" {
-		// The daemon sends the queued email after matcha is gone and deletes
-		// its local draft then; the server copy of an edited draft goes now.
-		m.deleteServerDraftAfterSend(true)
-	}
 	flush := m.batchActionCmd()
 	m.shutdownService()
 	if flush != nil {
@@ -3199,6 +3194,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		m.pendingDraftID = draftID
 		m.pendingServerDraft = serverDraft
 		msg.DraftID = draftID
+		msg.ServerDraft = serverDraft
 		m.current = m.newHomeMenu()
 		m.updateCurrentWindowSize()
 		backgroundWrites.Go(func() { m.saveContactsAfterSend(msg) })
@@ -3241,11 +3237,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 				// reported, so its draft can go.
 				m.finishDraftAfterSend()
 			} else {
-				// The daemon deletes the draft once the email is sent; if it
-				// fails, the draft is what is left. The daemon does not know
-				// the server copy of an edited draft, which goes now.
+				// The daemon deletes the draft and its server copy once the
+				// email is sent; if it fails, the drafts are what is left.
 				m.pendingDraftID = ""
-				m.deleteServerDraftAfterSend(false)
+				m.pendingServerDraft = nil
 			}
 			if m.plugins != nil {
 				m.plugins.CallHook(plugin.HookEmailSendAfter)

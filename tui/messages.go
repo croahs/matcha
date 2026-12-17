@@ -59,6 +59,7 @@ type SendEmailMsg struct {
 	SignPGP         bool                     // Whether to sign the email using PGP
 	EncryptPGP      bool                     // Whether to encrypt the email using PGP
 	DraftID         string                   // Draft of this email, deleted once it is sent
+	ServerDraft     *ServerDraftRef          // Server copy of the draft, deleted once it is sent
 }
 
 type EmailQueuedMsg struct {
@@ -631,11 +632,7 @@ type OpenDraftMsg struct {
 
 // ServerDraftRef identifies a draft stored in a server folder (such as
 // Gmail's [Gmail]/Drafts) so it can be removed once its edited copy is sent.
-type ServerDraftRef struct {
-	AccountID string
-	Folder    string
-	UID       uint32
-}
+type ServerDraftRef = daemonrpc.ServerDraftRef
 
 // EditServerDraftMsg asks to open an email from a drafts folder in the
 // composer.

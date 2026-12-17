@@ -148,6 +148,17 @@ type SendEmailParams struct {
 	EncryptPGP   bool              `json:"encrypt_pgp,omitempty"`
 	PrebuiltRaw  []byte            `json:"prebuilt_raw,omitempty"`
 	DraftID      string            `json:"draft_id,omitempty"`
+	// ServerDraft is the server copy of the draft this email was written
+	// from; the daemon deletes it once the email is delivered.
+	ServerDraft *ServerDraftRef `json:"server_draft,omitempty"`
+}
+
+// ServerDraftRef identifies a draft stored in a server folder (such as
+// Gmail's [Gmail]/Drafts) so it can be removed once its edited copy is sent.
+type ServerDraftRef struct {
+	AccountID string `json:"account_id"`
+	Folder    string `json:"folder"`
+	UID       uint32 `json:"uid"`
 }
 
 type DeleteEmailsParams struct {

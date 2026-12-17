@@ -677,7 +677,32 @@ func (d *Daemon) sendOutboxEntry(entry *OutboxEntry) {
 			log.Printf("daemon: delete draft %s after send: %v", entry.Params.DraftID, err)
 		}
 	}
+	d.deleteServerDraft(entry)
 }
+
+// deleteServerDraft removes the server copy of the draft a delivered email
+// was written from, then syncs its folder so clients drop it from view.
+func (d *Daemon) deleteServerDraft(entry *OutboxEntry) {
+	ref := entry.Params.ServerDraft
+	if ref == nil {
+		return
+	}
+	p, err := d.getProvider(ref.AccountID)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), mutateTimeout)
+		err = p.DeleteEmails(ctx, ref.Folder, []uint32{ref.UID})
+		cancel()
+	}
+	if err != nil {
+		log.Printf("daemon: delete server draft after send of %s: %v", entry.ID, err)
+		return
+	}
+	syncFolder(d, ref.AccountID, ref.Folder)
+}
+
+// syncFolder refreshes a folder's cache and tells subscribed clients; tests
+// replace it to avoid the network.
+var syncFolder = (*Daemon).fetchAndCache
 
 // appendToSent copies a sent email to the account's Sent folder; tests
 // replace it to avoid the network.

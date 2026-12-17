@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/floatpane/matcha/backend"
 	"github.com/floatpane/matcha/config"
 	"github.com/floatpane/matcha/daemonrpc"
 	"github.com/floatpane/matcha/internal/testhome"
@@ -270,4 +274,153 @@ func TestOutbox_FileGoesRightAfterDelivery(t *testing.T) {
 	}
 
 	d.sendOutboxEntry(outboxEntry(d, id))
+}
+
+// draftProvider records the deletes it is asked for.
+type draftProvider struct {
+	backend.Provider
+	mu      sync.Mutex
+	deleted []string
+}
+
+func (p *draftProvider) DeleteEmails(_ context.Context, folder string, uids []uint32) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.deleted = append(p.deleted, fmt.Sprintf("%s/%v", folder, uids))
+	return nil
+}
+
+func (p *draftProvider) deletes() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.deleted...)
+}
+
+var testServerDraft = daemonrpc.ServerDraftRef{AccountID: outboxAccountID, Folder: "Drafts", UID: 7}
+
+// queueServerDraftEmail queues an email written from testServerDraft.
+func queueServerDraftEmail(t *testing.T, d *Daemon, delaySeconds int) string {
+	t.Helper()
+	ref := testServerDraft
+	raw, err := json.Marshal(daemonrpc.QueueEmailParams{
+		Email: daemonrpc.SendEmailParams{
+			AccountID:   outboxAccountID,
+			To:          []string{"to@example.com"},
+			Subject:     "Hello",
+			Body:        "body",
+			ServerDraft: &ref,
+		},
+		DelaySeconds: delaySeconds,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.handleQueueEmail(context.Background(), nil, raw)
+	if err != nil {
+		t.Fatalf("handleQueueEmail: %v", err)
+	}
+	return res.(daemonrpc.QueueEmailResult).JobID
+}
+
+// useDraftProvider gives d a provider that records deletes and replaces the
+// folder sync with one that records its folder.
+func useDraftProvider(t *testing.T, d *Daemon) (*draftProvider, func() []string) {
+	t.Helper()
+	p := &draftProvider{}
+	d.providers[outboxAccountID] = p
+	var mu sync.Mutex
+	var synced []string
+	orig := syncFolder
+	t.Cleanup(func() { syncFolder = orig })
+	syncFolder = func(_ *Daemon, accountID, folder string) {
+		mu.Lock()
+		defer mu.Unlock()
+		synced = append(synced, accountID+"/"+folder)
+	}
+	return p, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), synced...)
+	}
+}
+
+// The server copy of an edited draft goes only once its email is delivered;
+// a failed delivery leaves it, so nothing written is lost.
+func TestOutbox_ServerDraftDeletedOnlyAfterDelivery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		deliverErr  error
+		wantDeleted []string
+		wantSynced  []string
+	}{
+		"delivered": {nil, []string{"Drafts/[7]"}, []string{outboxAccountID + "/Drafts"}},
+		"failed":    {errors.New("550 rejected"), nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateOutbox(t)
+			d := newOutboxDaemon(t)
+			p, synced := useDraftProvider(t, d)
+			id := queueServerDraftEmail(t, d, 0)
+			stubDelivery(t, func(daemonrpc.SendEmailParams) error { return tc.deliverErr })
+
+			d.sendOutboxEntry(outboxEntry(d, id))
+
+			if got := p.deletes(); !slices.Equal(got, tc.wantDeleted) {
+				t.Errorf("server deletes = %v, want %v", got, tc.wantDeleted)
+			}
+			if got := synced(); !slices.Equal(got, tc.wantSynced) {
+				t.Errorf("folders synced = %v, want %v", got, tc.wantSynced)
+			}
+		})
+	}
+}
+
+// A daemon restart between queueing and delivery keeps the server draft
+// with the email, so it still goes once the restored email is delivered.
+func TestOutbox_ServerDraftDeletedAfterRestart(t *testing.T) {
+	isolateOutbox(t)
+	id := queueServerDraftEmail(t, newOutboxDaemon(t), 0)
+
+	d := newOutboxDaemon(t)
+	p, _ := useDraftProvider(t, d)
+	d.loadOutbox()
+	entry := outboxEntry(d, id)
+	if entry == nil {
+		t.Fatal("queued email was not restored after the daemon restarted")
+	}
+	if got := p.deletes(); len(got) != 0 {
+		t.Fatalf("server draft deleted before delivery: %v", got)
+	}
+	stubDelivery(t, func(daemonrpc.SendEmailParams) error { return nil })
+
+	d.sendOutboxEntry(entry)
+
+	if got := p.deletes(); !slices.Equal(got, []string{"Drafts/[7]"}) {
+		t.Errorf("server deletes after the restored email was delivered = %v, want [Drafts/[7]]", got)
+	}
+}
+
+// An email cancelled in its undo window is never delivered, so its server
+// draft stays.
+func TestOutbox_CancelledEmailKeepsServerDraft(t *testing.T) {
+	isolateOutbox(t)
+	d := newOutboxDaemon(t)
+	p, _ := useDraftProvider(t, d)
+	sent := make(chan struct{}, 1)
+	stubDelivery(t, func(daemonrpc.SendEmailParams) error { sent <- struct{}{}; return nil })
+	id := queueServerDraftEmail(t, d, 1)
+	if _, err := d.handleCancelEmail(context.Background(), nil, json.RawMessage(`{"job_id":"`+id+`"}`)); err != nil {
+		t.Fatalf("handleCancelEmail: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.processOutbox(ctx)
+
+	select {
+	case <-sent:
+		t.Fatal("a cancelled email was delivered")
+	case <-time.After(2500 * time.Millisecond):
+	}
+	if got := p.deletes(); len(got) != 0 {
+		t.Errorf("server draft of a cancelled email deleted: %v", got)
+	}
 }

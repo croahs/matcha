@@ -123,3 +123,90 @@ func TestFailedUndoDoesNotRestoreTheComposer(t *testing.T) {
 		t.Errorf("state left behind: notice %q, draft %q, previous model %T", m.sendNotice, m.pendingDraftID, m.previousModel)
 	}
 }
+
+// sendServerDraft sends a composer opened from the server draft ref and
+// returns once the send command has finished.
+func sendServerDraft(t *testing.T, m *Model, release func(), ref tui.ServerDraftRef) {
+	t.Helper()
+	composer := tui.NewComposerWithAccounts(m.config.Accounts, "acct", "you@example.com", "Hi", "Body", true)
+	composer.SetServerDraft(&ref)
+	m.current = composer
+	msgs := startCmds(updateQuickly(t, m, tui.SendEmailMsg{To: "you@example.com", Subject: "Hi", Body: "Body", AccountID: "acct"}))
+	release()
+	m.Update(awaitMsg[sendFinishedMsg](t, msgs, nil))
+	if m.pendingJobID != "job" {
+		t.Fatalf("pendingJobID = %q, want the queued job", m.pendingJobID)
+	}
+}
+
+func (f *fakeService) deletes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.deleted...)
+}
+
+// assertServerDraftLeftToDaemon checks that the app deleted nothing on the
+// server and handed the server draft to the daemon with the email.
+func assertServerDraftLeftToDaemon(t *testing.T, fake *fakeService, ref tui.ServerDraftRef, when string) {
+	t.Helper()
+	if got := fake.deletes(); len(got) != 0 {
+		t.Fatalf("the server draft was deleted %s, before the daemon delivered the email: %v", when, got)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.serverDrafts) != 1 || fake.serverDrafts[0] == nil || *fake.serverDrafts[0] != ref {
+		t.Fatalf("the daemon was told server draft %v, want %v", fake.serverDrafts, ref)
+	}
+}
+
+var testServerDraft = tui.ServerDraftRef{AccountID: "acct", Folder: "Drafts", UID: 7}
+
+// The daemon deletes the server copy of an edited draft once the email is
+// delivered; the end of the undo window says nothing about delivery.
+func TestDelayExpiryLeavesTheServerDraftToTheDaemon(t *testing.T) {
+	useFreshHome(t)
+	fake := newFakeService(true)
+	release := useSlowService(t, fake)
+	m := newConfiguredModel(t)
+	sendServerDraft(t, m, release, testServerDraft)
+
+	m.Update(tui.EmailDelayExpiredMsg{JobID: "job"})
+	backgroundWrites.Wait()
+
+	assertServerDraftLeftToDaemon(t, fake, testServerDraft, "when the undo window ended")
+}
+
+// Quitting while the daemon still holds the email must not delete the
+// server draft: the delivery can still fail.
+func TestQuitBeforeDeliveryLeavesTheServerDraftToTheDaemon(t *testing.T) {
+	useFreshHome(t)
+	fake := newFakeService(true)
+	release := useSlowService(t, fake)
+	m := newConfiguredModel(t)
+	sendServerDraft(t, m, release, testServerDraft)
+
+	m.quit()
+	backgroundWrites.Wait()
+
+	assertServerDraftLeftToDaemon(t, fake, testServerDraft, "on quit")
+}
+
+// An undone send keeps the server draft, and the composer that comes back
+// still knows it, so a later send hands it to the daemon again.
+func TestUndoKeepsTheServerDraft(t *testing.T) {
+	useFreshHome(t)
+	fake := newFakeService(true)
+	release := useSlowService(t, fake)
+	m := newConfiguredModel(t)
+	sendServerDraft(t, m, release, testServerDraft)
+
+	m.Update(m.undoSendCmd()())
+	m.Update(tui.EmailDelayExpiredMsg{JobID: "job"})
+	backgroundWrites.Wait()
+
+	assertServerDraftLeftToDaemon(t, fake, testServerDraft, "after an undo")
+	composer := getCurrentComposer(m.current)
+	if composer == nil || composer.ServerDraft() == nil || *composer.ServerDraft() != testServerDraft {
+		t.Fatal("the composer that came back lost its server draft")
+	}
+}

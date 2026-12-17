@@ -15,7 +15,7 @@ type queueService struct {
 	draftID string
 }
 
-func (s *queueService) QueueEmail(_ string, _, _, _ []string, _, _, _ string, _, _ map[string][]byte, _ string, _ []string, _, _, _, _ bool, _ int, _ []byte, draftID string) (string, error) {
+func (s *queueService) QueueEmail(_ string, _, _, _ []string, _, _, _ string, _, _ map[string][]byte, _ string, _ []string, _, _, _, _ bool, _ int, _ []byte, draftID string, _ *tui.ServerDraftRef) (string, error) {
 	s.draftID = draftID
 	return s.jobID, nil
 }

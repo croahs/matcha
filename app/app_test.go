@@ -210,6 +210,8 @@ type fakeService struct {
 	closed       int
 	queued       int
 	draftIDs     []string
+	serverDrafts []*daemonrpc.ServerDraftRef
+	deleted      []string
 	listens      int
 	reloads      int
 }
@@ -249,7 +251,7 @@ func (f *fakeService) Unsubscribe(account, folder string) error {
 	f.unsubs = append(f.unsubs, account+"/"+folder)
 	return nil
 }
-func (f *fakeService) QueueEmail(_ string, _, _, _ []string, _, _, _ string, _, _ map[string][]byte, _ string, _ []string, _, _, _, _ bool, _ int, _ []byte, draftID string) (string, error) {
+func (f *fakeService) QueueEmail(_ string, _, _, _ []string, _, _, _ string, _, _ map[string][]byte, _ string, _ []string, _, _, _, _ bool, _ int, _ []byte, draftID string, serverDraft *daemonrpc.ServerDraftRef) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.queueErr != nil {
@@ -257,8 +259,16 @@ func (f *fakeService) QueueEmail(_ string, _, _, _ []string, _, _, _ string, _, 
 	}
 	f.queued++
 	f.draftIDs = append(f.draftIDs, draftID)
+	f.serverDrafts = append(f.serverDrafts, serverDraft)
 	return "job", nil
 }
+func (f *fakeService) DeleteEmails(account, folder string, uids []uint32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, fmt.Sprintf("%s/%s/%v", account, folder, uids))
+	return nil
+}
+func (f *fakeService) CancelEmail(string) error { return nil }
 func (f *fakeService) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
