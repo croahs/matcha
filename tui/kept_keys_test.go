@@ -1,11 +1,14 @@
 package tui
 
 import (
+	"image/color"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/floatpane/matcha/config"
 	"github.com/floatpane/matcha/fetcher"
+	"github.com/floatpane/matcha/theme"
 	"github.com/floatpane/matcha/view"
 )
 
@@ -85,5 +88,27 @@ func TestReplyPaneShowsOpenLinkHint(t *testing.T) {
 	v.links = []view.Link{{URL: "https://example.com"}}
 	if !hasHint(v.hintsFor(false), "open link") {
 		t.Fatal("reply pane hides open link on an email with links")
+	}
+}
+
+// The list draws a row's subject in the theme's dim text color and its date
+// in the theme's muted text color.
+func TestInboxRowTonesFollowTheTheme(t *testing.T) {
+	previous := theme.ActiveTheme
+	t.Cleanup(func() { theme.ActiveTheme = previous; RebuildStyles() })
+	th := previous
+	th.DimText, th.MutedText = lipgloss.Color("#b7aea1"), lipgloss.Color("#958d82")
+	theme.ActiveTheme = th
+	RebuildStyles()
+	same := func(a, b color.Color) bool {
+		r1, g1, b1, a1 := a.RGBA()
+		r2, g2, b2, a2 := b.RGBA()
+		return r1 == r2 && g1 == g2 && b1 == b2 && a1 == a2
+	}
+	if !same(inboxStyles.readSubject.GetForeground(), th.DimText) || !same(inboxStyles.unreadSubject.GetForeground(), th.DimText) {
+		t.Fatal("the subject is not drawn in the theme's dim text color")
+	}
+	if !same(inboxStyles.readDate.GetForeground(), th.MutedText) || !same(inboxStyles.unreadDate.GetForeground(), th.MutedText) {
+		t.Fatal("the date is not drawn in the theme's muted text color")
 	}
 }

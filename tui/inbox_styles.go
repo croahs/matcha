@@ -1,7 +1,11 @@
 package tui
 
 import (
+	"image/color"
+
 	"charm.land/lipgloss/v2"
+
+	"github.com/floatpane/matcha/theme"
 )
 
 // inboxStyleSet holds the styles the mail screen draws its text with. They
@@ -13,8 +17,8 @@ type inboxStyleSet struct {
 	// unread and read draw the sender of a row, unreadSubject and
 	// readSubject its subject, unreadDate and readDate its date. The three
 	// get their own tone so a row reads at a glance: the sender in full
-	// text color (accent when unread), the subject a step dimmer, the date
-	// fainter still.
+	// text color (accent when unread), the subject in the theme's dim text
+	// color, the date in its muted one.
 	unread, read, unreadSubject, readSubject, unreadDate, readDate lipgloss.Style
 	// account draws the account column of the ALL tab.
 	account lipgloss.Style
@@ -38,13 +42,15 @@ var inboxStyles = buildInboxStyles()
 // buildInboxStyles derives the mail screen's styles from the current tokens.
 func buildInboxStyles() inboxStyleSet {
 	mark := lipgloss.NewStyle().Foreground(ui.Accent)
+	subject := themeColorOr(theme.ActiveTheme.DimText, ui.FgMuted)
+	date := themeColorOr(theme.ActiveTheme.MutedText, ui.FgFaint)
 	return inboxStyleSet{
 		unread:        lipgloss.NewStyle().Foreground(ui.AccentStrong).Bold(true),
 		read:          lipgloss.NewStyle().Foreground(ui.Fg),
-		unreadSubject: lipgloss.NewStyle().Foreground(ui.FgMuted).Bold(true),
-		readSubject:   lipgloss.NewStyle().Foreground(ui.FgMuted),
-		unreadDate:    lipgloss.NewStyle().Foreground(ui.FgFaint),
-		readDate:      lipgloss.NewStyle().Foreground(ui.FgFaint),
+		unreadSubject: lipgloss.NewStyle().Foreground(subject).Bold(true),
+		readSubject:   lipgloss.NewStyle().Foreground(subject),
+		unreadDate:    lipgloss.NewStyle().Foreground(date),
+		readDate:      lipgloss.NewStyle().Foreground(date),
 		account:       lipgloss.NewStyle().Foreground(ui.FgFaint),
 		muted:         lipgloss.NewStyle().Foreground(ui.FgMuted),
 		accent:        lipgloss.NewStyle().Foreground(ui.AccentStrong),
@@ -61,4 +67,16 @@ func buildInboxStyles() inboxStyleSet {
 // RebuildStyles calls it once the tokens are rebuilt.
 func rebuildInboxStyles() {
 	inboxStyles = buildInboxStyles()
+}
+
+// themeColorOr returns the theme's color c, or fallback when the theme
+// leaves it unset.
+func themeColorOr(c, fallback color.Color) color.Color {
+	if c == nil {
+		return fallback
+	}
+	if _, none := c.(lipgloss.NoColor); none {
+		return fallback
+	}
+	return c
 }
