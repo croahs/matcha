@@ -173,8 +173,10 @@ func TestOutbox_FailedEmailDraftKeepsAttachments(t *testing.T) {
 	}
 }
 
+// A delivered email leaves no draft, nor the copy it was opened from.
 func TestOutbox_DeliveredEmailLeavesNoDraft(t *testing.T) {
 	isolateOutbox(t)
+	saveTestDraft(t, "draft-1")
 	d := newOutboxDaemon(t)
 	id := queueDraftEmail(t, d, 0, unsentDraft(t))
 	stubDelivery(t, func(daemonrpc.SendEmailParams) error { return nil })

@@ -666,13 +666,15 @@ func (d *Daemon) sendOutboxEntry(entry *OutboxEntry) {
 	}
 
 	rawMsg, err := deliverEmail(acct, entry.Params)
-	// Done with the outbox now: a stop during the slow steps below must not
-	// make the next start send the email again.
-	removeOutboxEntry(entry.ID)
 	if err != nil {
+		// The deferred remove drops the outbox file only after the email
+		// is saved as a draft, so a stop in between cannot lose it.
 		d.reportSendFailure(entry, err)
 		return
 	}
+	// Done with the outbox now: a stop during the slow steps below must not
+	// make the next start send the email again.
+	removeOutboxEntry(entry.ID)
 
 	if acct.ServiceProvider != "gmail" {
 		if err := appendToSent(acct, rawMsg); err != nil {

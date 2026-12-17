@@ -777,6 +777,10 @@ func (m *Model) handleDaemonEvent(event *daemonrpc.Event) []tea.Cmd {
 			text := fmt.Sprintf("Email %q was not sent: %s", ev.Subject, ev.Error)
 			if ev.DraftSaved {
 				text += ". It is saved in Drafts"
+				if _, home := m.current.(tui.Choice); home {
+					// Built before the draft existed, it may lack Drafts.
+					cmds = append(cmds, m.setChoiceMenu())
+				}
 			}
 			cmds = append(cmds, m.showErrorCmd(text))
 		}

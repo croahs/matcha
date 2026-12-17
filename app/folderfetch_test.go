@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -208,5 +209,28 @@ func TestDaemonSendFailedSaysWhereTheEmailIs(t *testing.T) {
 				t.Errorf("toast = %v %q, want %q", m.showErrorNotif, m.errorToast.Message, tc.want)
 			}
 		})
+	}
+}
+
+// The home screen lists Drafts only while there are drafts; one built before
+// the daemon saved the failed email is rebuilt so the toast's Drafts is there.
+func TestDaemonSendFailedShowsDraftsOnTheHomeScreen(t *testing.T) {
+	useFreshHome(t)
+	m := newFetchTestModel(t)
+	m.current = m.newHomeMenu()
+	homeHasDrafts := func() bool {
+		return strings.Contains(ansi.Strip(fmt.Sprint(m.current.View().Content)), "Drafts")
+	}
+	if homeHasDrafts() {
+		t.Fatal("home screen lists Drafts before any draft exists")
+	}
+	if err := config.SaveDraft(config.Draft{ID: "draft-1", Subject: "Hello"}); err != nil {
+		t.Fatal(err)
+	}
+	m.handleDaemonEvent(daemonEvent(t, daemonrpc.EventSendFailed, daemonrpc.SendFailedEvent{
+		JobID: "job-1", Subject: "Hello", Error: "550 rejected", DraftSaved: true,
+	}))
+	if !homeHasDrafts() {
+		t.Error("home screen still lacks Drafts after the failed email was saved there")
 	}
 }
