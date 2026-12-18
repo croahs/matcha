@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -628,10 +629,10 @@ func (d *Daemon) processOutbox(ctx context.Context) {
 
 // reportSendFailure logs a failed outbox delivery, saves the email with the
 // local drafts so it can be sent again, and tells connected clients, which
-// otherwise keep showing the email as sent.
-func (d *Daemon) reportSendFailure(entry *OutboxEntry, err error) {
+// otherwise keep showing the email as sent. It reports whether the draft was
+// saved.
+func (d *Daemon) reportSendFailure(entry *OutboxEntry, err error) (saved bool) {
 	log.Printf("daemon: outbox send failed for %s: %v", entry.ID, err)
-	saved := false
 	if draft := entry.Params.Draft; draft != nil && draft.ID != "" {
 		if serr := config.SaveDraft(*draft); serr != nil {
 			log.Printf("daemon: save draft of unsent email %s: %v", entry.ID, serr)
@@ -646,22 +647,60 @@ func (d *Daemon) reportSendFailure(entry *OutboxEntry, err error) {
 		Error:      err.Error(),
 		DraftSaved: saved,
 	})
+	return saved
+}
+
+// notifySendFailure shows a desktop notification for an email the daemon
+// could not send, unless a Matcha window is open to say so itself. It names
+// the recipients only (To, else Cc, else Bcc), never the subject or the text.
+// The new-mail setting DisableNotifications does not turn it off.
+func (d *Daemon) notifySendFailure(entry *OutboxEntry, draftSaved bool) {
+	if len(d.server.Clients()) > 0 {
+		return
+	}
+	to := entry.Params.To
+	if len(to) == 0 {
+		to = entry.Params.Cc
+	}
+	if len(to) == 0 {
+		to = entry.Params.Bcc
+	}
+	body := fmt.Sprintf("Email to %s was not sent.", strings.Join(to, ", "))
+	if draftSaved {
+		body += " It is in Drafts in Matcha."
+	}
+	if err := notify.Send("Matcha", body); err != nil {
+		log.Printf("daemon: notify failed send of %s: %v", entry.ID, err)
+	}
 }
 
 // sendOutboxEntry delivers entry. Success or failure, the email is done with
 // the outbox afterwards: a failure is reported to the clients and the email
-// is kept as a draft, so the user can send it again.
+// is kept as a draft, so the user can send it again. With no Matcha window
+// open, a failure also shows a desktop notification.
 func (d *Daemon) sendOutboxEntry(entry *OutboxEntry) {
+	var failed, delivered, draftSaved bool
+	// Deferred first, so it runs after the outbox file is gone: a restart
+	// then neither sends the email again nor shows the notification twice.
+	defer func() {
+		if failed && !delivered {
+			d.notifySendFailure(entry, draftSaved)
+		}
+	}()
 	defer removeOutboxEntry(entry.ID)
+	fail := func(err error) {
+		failed = true
+		draftSaved = d.reportSendFailure(entry, err) || draftSaved
+	}
 	defer func() {
 		if r := recover(); r != nil {
-			d.reportSendFailure(entry, fmt.Errorf("panic: %v", r))
+			fail(fmt.Errorf("panic: %v", r))
 		}
 	}()
 
 	acct := d.getAccount(entry.Params.AccountID)
 	if acct == nil {
-		d.reportSendFailure(entry, fmt.Errorf("no account for %s", entry.Params.AccountID))
+		fail(fmt.Errorf("no account for %s", entry.Params.AccountID))
 		return
 	}
 
@@ -669,9 +708,10 @@ func (d *Daemon) sendOutboxEntry(entry *OutboxEntry) {
 	if err != nil {
 		// The deferred remove drops the outbox file only after the email
 		// is saved as a draft, so a stop in between cannot lose it.
-		d.reportSendFailure(entry, err)
+		fail(err)
 		return
 	}
+	delivered = true
 	// Done with the outbox now: a stop during the slow steps below must not
 	// make the next start send the email again.
 	removeOutboxEntry(entry.ID)
