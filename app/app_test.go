@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -32,7 +33,27 @@ func TestMain(m *testing.M) {
 	// Image protocol detection changes inside tmux.
 	_ = os.Unsetenv("TMUX")
 	_ = os.Unsetenv("TMUX_PANE")
-	testhome.Main(m)
+	cleanup, err := testhome.Isolate()
+	if err == nil {
+		// New mail shows a notification through notify-send (osascript on
+		// macOS), so silent ones go first on PATH, away from the desktop.
+		bin := filepath.Join(os.Getenv("HOME"), "bin")
+		if err = os.MkdirAll(bin, 0o700); err == nil {
+			for _, name := range []string{"notify-send", "osascript"} {
+				if err == nil {
+					err = os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700)
+				}
+			}
+		}
+		_ = os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "isolate test home: %v\n", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
 }
 
 // recordingView is a minimal view that records the messages it receives.
