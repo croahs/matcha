@@ -154,13 +154,11 @@ func TestOutbox_FailedEmailWithoutDraftNotifiesWithoutDrafts(t *testing.T) {
 	}
 }
 
-// The new-mail setting does not silence a failed send, and an email with no
-// To is named by its Cc, not its Bcc.
-func TestOutbox_FailedEmailNotifiesDespiteNewMailSettingAndNamesCc(t *testing.T) {
+// An email with no To is named by its Cc, not its Bcc.
+func TestOutbox_FailedEmailNamesCcNotBcc(t *testing.T) {
 	isolateOutbox(t)
 	shown := fakeNotifier(t, "")
 	d := newOutboxDaemon(t)
-	d.config.DisableNotifications = true
 	id := queueEmail(t, d, 0, "")
 	entry := outboxEntry(d, id)
 	entry.Params.To, entry.Params.Cc, entry.Params.Bcc = nil, []string{"cc@example.com"}, []string{"bcc@example.com"}
@@ -171,5 +169,21 @@ func TestOutbox_FailedEmailNotifiesDespiteNewMailSettingAndNamesCc(t *testing.T)
 	want := "Matcha|Email to cc@example.com was not sent."
 	if got := shown(); len(got) != 1 || got[0] != want {
 		t.Fatalf("notifications = %q, want one %q", got, want)
+	}
+}
+
+// DisableNotifications silences a failed send too, with the app closed.
+func TestOutbox_FailedEmailDoesNotNotifyWithNotificationsDisabled(t *testing.T) {
+	isolateOutbox(t)
+	shown := fakeNotifier(t, "")
+	d := newOutboxDaemon(t)
+	d.config.DisableNotifications = true
+	id := queueEmail(t, d, 0, "")
+	stubDelivery(t, func(daemonrpc.SendEmailParams) error { return errors.New("550 rejected") })
+
+	d.sendOutboxEntry(outboxEntry(d, id))
+
+	if got := shown(); len(got) != 0 {
+		t.Fatalf("notifications = %q, want none", got)
 	}
 }

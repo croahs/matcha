@@ -653,9 +653,9 @@ func (d *Daemon) reportSendFailure(entry *OutboxEntry, err error) (saved bool) {
 // notifySendFailure shows a desktop notification for an email the daemon
 // could not send, unless a Matcha window is open to say so itself. It names
 // the recipients only (To, else Cc, else Bcc), never the subject or the text.
-// The new-mail setting DisableNotifications does not turn it off.
+// DisableNotifications turns it off, as it does the new-mail notifications.
 func (d *Daemon) notifySendFailure(entry *OutboxEntry, draftSaved bool) {
-	if len(d.server.Clients()) > 0 {
+	if d.config.DisableNotifications || len(d.server.Clients()) > 0 {
 		return
 	}
 	to := entry.Params.To
